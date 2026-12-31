@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useEditorStore } from '../store/editorStore';
 import { getDesktopApi } from '../services/desktopBridge';
 import { importMediaPathToWorker, resolveWorkerUrl, uploadMediaToWorker, type WorkerHealth } from '../services/workerClient';
@@ -8,7 +8,7 @@ interface MediaBinProps {
   health: WorkerHealth | null;
 }
 
-async function readLocalFallbackAsset(file: File): Promise<MediaAsset> {
+export async function readLocalFallbackAsset(file: File): Promise<MediaAsset> {
   const objectUrl = URL.createObjectURL(file);
   const isVideo = file.type.startsWith('video/');
   const isAudio = file.type.startsWith('audio/');
@@ -54,6 +54,11 @@ async function readLocalFallbackAsset(file: File): Promise<MediaAsset> {
 
 export function MediaBin({ health }: MediaBinProps) {
   const [subTab, setSubTab] = useState<'media' | 'templates'>('media');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [query, setQuery] = useState('');
+  const [thumbScale, setThumbScale] = useState(110);
+
+  const projectName = useEditorStore((s) => s.project.name);
   const assets = useEditorStore((s) => s.project.assets);
   const overlays = useEditorStore((s) => s.project.overlays ?? []);
   const importAsset = useEditorStore((s) => s.importAsset);
@@ -65,6 +70,12 @@ export function MediaBin({ health }: MediaBinProps) {
   const [isDragOver, setIsDragOver] = useState(false);
   const [importing, setImporting] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const filteredAssets = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return assets;
+    return assets.filter((a) => a.name.toLowerCase().includes(q) || a.kind.includes(q));
+  }, [assets, query]);
 
   const handleNativeImport = async () => {
     const desktop = getDesktopApi();
@@ -94,7 +105,6 @@ export function MediaBin({ health }: MediaBinProps) {
     setImporting(true);
     try {
       for (const file of Array.from(fileList)) {
-        // En Electron, los archivos arrastrados traen .path para ingesta sin copia!
         const nativePath = (file as File & { path?: string }).path;
         if (health && nativePath) {
           try {
@@ -123,7 +133,7 @@ export function MediaBin({ health }: MediaBinProps) {
   };
 
   return (
-    <aside className="tl-panel">
+    <aside className="tl-panel tl-project-bin">
       <div className="tl-tabs-row" role="tablist">
         <button
           type="button"
@@ -131,8 +141,9 @@ export function MediaBin({ health }: MediaBinProps) {
           aria-selected={subTab === 'media'}
           className={`tl-tab-btn ${subTab === 'media' ? 'active' : ''}`}
           onClick={() => setSubTab('media')}
+          title={`Proyecto: ${projectName}`}
         >
-          Medios ({assets.length})
+          Proyecto ({assets.length})
         </button>
         <button
           type="button"
@@ -145,64 +156,139 @@ export function MediaBin({ health }: MediaBinProps) {
         </button>
       </div>
 
-      <div className="tl-panel-body dk-scrollbar">
+      {subTab === 'media' && (
+        <div className="tl-bin-searchbar">
+          <input
+            type="search"
+            className="tl-select tl-bin-search"
+            placeholder="Buscar medios..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Buscar en Proyecto"
+          />
+          <button
+            className="dk-btn-ghost"
+            style={{ padding: '3px 7px', fontSize: 11 }}
+            type="button"
+            onClick={() => void handleNativeImport()}
+            disabled={importing}
+          >
+            {importing ? '...' : '+ Medios'}
+          </button>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="video/*,audio/*,image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              void handleFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </div>
+      )}
+
+      <div
+        className={`tl-panel-body dk-scrollbar ${isDragOver ? 'tl-bin-dragover' : ''}`}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setIsDragOver(true);
+          }
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={(e) => {
+          if (e.dataTransfer.files.length > 0) {
+            e.preventDefault();
+            setIsDragOver(false);
+            void handleFiles(e.dataTransfer.files);
+          }
+        }}
+      >
         {subTab === 'media' ? (
           <>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
-              <button className="dk-btn-ghost" type="button" onClick={() => void handleNativeImport()} disabled={importing}>
-                {importing ? 'Importando...' : '+ Importar medios'}
-              </button>
-              <input
-                ref={inputRef}
-                type="file"
-                accept="video/*,audio/*,image/*"
-                multiple
-                hidden
-                onChange={(e) => {
-                  void handleFiles(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-
-            <div
-              className={`tl-dropzone ${isDragOver ? 'dragover' : ''}`}
-              role="button"
-              tabIndex={0}
-              onClick={() => void handleNativeImport()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') void handleNativeImport();
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragOver(true);
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragOver(false);
-                void handleFiles(e.dataTransfer.files);
-              }}
-            >
-              Arrastra video, audio o imagen aquí
-              <div style={{ fontSize: 11, color: 'var(--gris)', marginTop: 2 }}>
-                Doble clic abre Monitor de Origen · Arrastra un medio al Timeline
-              </div>
-            </div>
-
             {assets.length === 0 ? (
-              <div className="tl-empty-mmerf">
-                <img src="./brand/characters/mmerf.png" alt="Mmerf" className="dk-pixel-icon" />
-                <div className="dk-dialog dk-dialog--mmerf" style={{ flex: 1 }}>
-                  <span className="dk-tab dk-tab--rosa">Mmerf</span>
-                  <p style={{ margin: 0, fontSize: 12, color: 'var(--texto-suave)' }}>
-                    El baúl está vacío. Importa un clip o prueba las plantillas <strong>Códice Pixel</strong>.
-                  </p>
+              <>
+                <div
+                  className={`tl-dropzone ${isDragOver ? 'dragover' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void handleNativeImport()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') void handleNativeImport();
+                  }}
+                >
+                  Importar medios para empezar
+                  <div style={{ fontSize: 11, color: 'var(--gris)', marginTop: 2 }}>
+                    Haz clic o arrastra video, audio o imagen aquí
+                  </div>
                 </div>
+                <div className="tl-empty-mmerf">
+                  <img src="./brand/characters/mmerf.png" alt="Mmerf" className="dk-pixel-icon" />
+                  <div className="dk-dialog dk-dialog--mmerf" style={{ flex: 1 }}>
+                    <span className="dk-tab dk-tab--rosa">Mmerf</span>
+                    <p style={{ margin: 0, fontSize: 11, color: 'var(--texto-suave)' }}>
+                      Arrastra clips al <strong>Timeline</strong> o haz doble clic para abrirlos en <strong>Origen</strong>.
+                    </p>
+                  </div>
+                </div>
+              </>
+            ) : viewMode === 'grid' ? (
+              <div
+                className="tl-asset-grid"
+                style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${thumbScale}px, 1fr))` }}
+              >
+                {filteredAssets.map((asset) => {
+                  const thumb = resolveWorkerUrl(asset.thumbnailUrl);
+                  return (
+                    <div
+                      key={asset.id}
+                      className="tl-asset-card"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/x-tlalne-asset',
+                          JSON.stringify({ assetId: asset.id, mode: 'both' })
+                        );
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={() => openInSourceMonitor(asset.id)}
+                      title={`${asset.name}\nDoble clic: abrir en Origen\nArrastrar: colocar en Timeline`}
+                    >
+                      <div className="tl-asset-card-thumb">
+                        {thumb ? (
+                          <img src={thumb} alt={asset.name} draggable={false} />
+                        ) : (
+                          <img
+                            src={asset.kind === 'audio' ? './brand/icons/sonido.png' : './brand/icons/programacion.png'}
+                            alt=""
+                            className="dk-pixel-icon"
+                            style={{ width: 22, height: 22, objectFit: 'contain' }}
+                            draggable={false}
+                          />
+                        )}
+                        <span className="tl-asset-card-dur">{asset.durationSec.toFixed(1)}s</span>
+                        <button
+                          type="button"
+                          className="tl-asset-card-add"
+                          title="Insertar al Timeline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addClipToTrack(asset.id);
+                          }}
+                        >
+                          +
+                        </button>
+                      </div>
+                      <div className="tl-asset-card-name">{asset.name}</div>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div className="tl-asset-list">
-                {assets.map((asset) => {
+                {filteredAssets.map((asset) => {
                   const thumb = resolveWorkerUrl(asset.thumbnailUrl);
                   return (
                     <div
@@ -217,7 +303,7 @@ export function MediaBin({ health }: MediaBinProps) {
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       onDoubleClick={() => openInSourceMonitor(asset.id)}
-                      title={`${asset.name}\nDoble clic: abrir en Monitor de Origen\nArrastrar: soltar directo en cualquier pista del Timeline`}
+                      title={`${asset.name}\nDoble clic: Origen · Arrastrar: Timeline`}
                     >
                       {thumb ? (
                         <img src={thumb} alt={asset.name} className="tl-asset-thumb" draggable={false} />
@@ -227,8 +313,8 @@ export function MediaBin({ health }: MediaBinProps) {
                             src={asset.kind === 'audio' ? './brand/icons/sonido.png' : './brand/icons/programacion.png'}
                             alt=""
                             className="dk-pixel-icon"
-                            width={20}
-                            height={20}
+                            width={18}
+                            height={18}
                             draggable={false}
                           />
                         </div>
@@ -238,17 +324,11 @@ export function MediaBin({ health }: MediaBinProps) {
                         <div className="tl-asset-sub">
                           {asset.durationSec.toFixed(1)}s
                           {asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ''}
-                          {asset.hasAudio && asset.hasVideo ? ' · V+A' : ''}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                        <button type="button" className="tl-mini-btn" title="Añadir al timeline" onClick={() => addClipToTrack(asset.id)}>
-                          + TL
-                        </button>
-                        <button type="button" className="tl-mini-btn" title="Abrir en Monitor de Origen" onClick={() => openInSourceMonitor(asset.id)}>
-                          Origen
-                        </button>
-                      </div>
+                      <button type="button" className="tl-mini-btn" title="Añadir al timeline" onClick={() => addClipToTrack(asset.id)}>
+                        + TL
+                      </button>
                     </div>
                   );
                 })}
@@ -256,24 +336,24 @@ export function MediaBin({ health }: MediaBinProps) {
             )}
           </>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 11, color: 'var(--gris)' }}>
-              Plantillas <strong>Códice Pixel</strong> (se colocan sin solaparse en <code>G1</code> y puedes arrastrarlas en el monitor).
+              Plantillas <strong>Códice Pixel</strong> (pista <code>G1</code>, arrastrables en Monitor y Timeline).
             </div>
             {GRAPHIC_TEMPLATES.map((tpl) => (
               <div key={tpl.kind} className="tl-template-card" style={{ borderLeftColor: tpl.defaultAccent }}>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 13 }}>{tpl.label}</div>
-                  <div style={{ fontSize: 11, color: 'var(--gris)' }}>{tpl.description}</div>
+                  <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 12 }}>{tpl.label}</div>
+                  <div style={{ fontSize: 10, color: 'var(--gris)' }}>{tpl.description}</div>
                 </div>
-                <button type="button" className="dk-btn-ghost" onClick={() => addOverlayFromTemplate(tpl.kind)}>
+                <button type="button" className="dk-btn-ghost" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => addOverlayFromTemplate(tpl.kind)}>
                   + Poner
                 </button>
               </div>
             ))}
 
             {overlays.length > 0 && (
-              <div style={{ marginTop: 8 }}>
+              <div style={{ marginTop: 6 }}>
                 <div className="tl-section-title">En pista G1 ({overlays.length})</div>
                 {overlays.map((ov) => (
                   <button
@@ -291,6 +371,44 @@ export function MediaBin({ health }: MediaBinProps) {
           </div>
         )}
       </div>
+
+      {/* Barra inferior del Panel Proyecto (exacta a Premiere Pro 2027: Lista/Iconos + Zoom + Conteo) */}
+      {subTab === 'media' && (
+        <div className="tl-bin-footer">
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className={`tl-mini-btn ${viewMode === 'list' ? 'active' : ''}`}
+              title="Vista de lista"
+              onClick={() => setViewMode('list')}
+            >
+              ☰
+            </button>
+            <button
+              type="button"
+              className={`tl-mini-btn ${viewMode === 'grid' ? 'active' : ''}`}
+              title="Vista de iconos"
+              onClick={() => setViewMode('grid')}
+            >
+              ⊞
+            </button>
+          </div>
+          {viewMode === 'grid' && (
+            <input
+              type="range"
+              min={84}
+              max={170}
+              value={thumbScale}
+              onChange={(e) => setThumbScale(Number(e.target.value))}
+              aria-label="Tamaño de miniaturas"
+              style={{ width: 72, accentColor: 'var(--cian)' }}
+            />
+          )}
+          <span style={{ fontSize: 10, color: 'var(--gris)' }}>
+            {filteredAssets.length} el.
+          </span>
+        </div>
+      )}
     </aside>
   );
 }

@@ -551,14 +551,41 @@ def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro"
             end_sec = round(end_ticks / PREMIERE_TICKS_PER_SECOND, 3)
             dur_sec = round(max(0.1, end_sec - start_sec), 3) if end_sec > start_sec else 2.0
 
-            subclip = item.find(".//SubClip")
-            clip_name = (subclip.findtext("Name") if subclip is not None else None) or item.findtext("Name") or "Premiere Clip"
+            # Resolver cadena real de Premiere Pro 2027: TrackItem -> SubClip(ObjectRef) -> Clip(ObjectRef) -> Source -> Media(ObjectURef)
+            subclip_node = item.find(".//SubClip")
+            subclip_resolved = subclip_node
+            if subclip_node is not None and "ObjectRef" in subclip_node.attrib:
+                subclip_resolved = nodes_by_id.get(subclip_node.attrib["ObjectRef"], subclip_node)
 
-            # Asociar al primer medio coincidente por nombre o disponible
-            matched_asset = next(
-                (a for a in assets_by_path.values() if a.name == clip_name or Path(a.name).stem == Path(clip_name).stem),
-                next(iter(assets_by_path.values()), None),
+            clip_node = None
+            if subclip_resolved is not None:
+                cref = subclip_resolved.find(".//Clip")
+                if cref is not None and "ObjectRef" in cref.attrib:
+                    clip_node = nodes_by_id.get(cref.attrib["ObjectRef"])
+
+            media_uid = None
+            if clip_node is not None:
+                sref = clip_node.find(".//Source")
+                if sref is not None and "ObjectRef" in sref.attrib:
+                    src_node = nodes_by_id.get(sref.attrib["ObjectRef"])
+                    if src_node is not None:
+                        mref = src_node.find(".//Media")
+                        if mref is not None:
+                            media_uid = mref.attrib.get("ObjectURef") or mref.attrib.get("ObjectRef")
+
+            clip_name = (
+                (subclip_resolved.findtext("Name") if subclip_resolved is not None else None)
+                or item.findtext("Name")
+                or "Premiere Clip"
             )
+
+            # Asociar por ObjectURef exacto primero, luego por nombre
+            matched_asset = media_id_to_asset.get(media_uid) if media_uid else None
+            if matched_asset is None:
+                matched_asset = next(
+                    (a for a in assets_by_path.values() if a.name == clip_name or Path(a.name).stem == Path(clip_name).stem),
+                    next(iter(assets_by_path.values()), None),
+                )
             if matched_asset is None:
                 matched_asset = MediaAsset(
                     id=f"prp_{uuid.uuid4().hex[:8]}",
@@ -571,10 +598,15 @@ def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro"
                 )
                 assets_by_path[clip_name] = matched_asset
 
-            in_ticks = float(item.findtext(".//InPoint") or 0.0)
-            out_ticks = float(item.findtext(".//OutPoint") or 0.0)
+            in_src = clip_node if clip_node is not None else item
+            in_ticks = float(in_src.findtext(".//InPoint") or item.findtext(".//InPoint") or 0.0)
+            out_ticks = float(in_src.findtext(".//OutPoint") or item.findtext(".//OutPoint") or 0.0)
             src_in = round(in_ticks / PREMIERE_TICKS_PER_SECOND, 3) if in_ticks > 0 else 0.0
             src_out = round(out_ticks / PREMIERE_TICKS_PER_SECOND, 3) if out_ticks > in_ticks else round(src_in + dur_sec, 3)
+            # Evitar duraciones sintéticas gigantes de Premiere (>10h) inflando clips normales
+            if src_in > 36000:
+                src_in = 0.0
+                src_out = round(dur_sec, 3)
             matched_asset.durationSec = max(matched_asset.durationSec, src_out)
 
             clips.append(

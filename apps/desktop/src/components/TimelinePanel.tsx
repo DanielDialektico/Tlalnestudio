@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type WheelEvent } from 'react';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
 import { resolveWorkerUrl } from '../services/workerClient';
-import { hasActiveEffects, type GraphicOverlay, type TimelineClip, type Track } from '../types/project';
+import { formatTimecode, hasActiveEffects, type GraphicOverlay, type TimelineClip, type Track } from '../types/project';
 
 function WaveformSvg({ peaks }: { peaks?: number[] }) {
   if (!peaks || peaks.length === 0) return null;
@@ -23,6 +23,82 @@ function WaveformSvg({ peaks }: { peaks?: number[] }) {
         );
       })}
     </svg>
+  );
+}
+
+const DB_MARKS = [0, -6, -12, -18, -24, -30, -36, -42, -48, -54];
+
+function AudioMasterMeter() {
+  const isPlaying = useEditorStore((s) => s.isPlaying);
+  const playheadSec = useEditorStore((s) => s.playheadSec);
+  const clips = useEditorStore((s) => s.project.clips);
+  const tracks = useEditorStore((s) => s.project.tracks);
+  const assets = useEditorStore((s) => s.project.assets);
+  const masterDb = useEditorStore((s) => s.project.audioMaster?.volumeDb ?? 0);
+
+  const trackMap = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+  const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
+
+  // Calcula nivel instantáneo L/R a partir de los waveforms activos en el cabezal
+  let levelL = 0;
+  let levelR = 0;
+  if (isPlaying) {
+    for (const c of clips) {
+      if (c.kind !== 'audio' || c.audio.muted) continue;
+      const tr = trackMap.get(c.trackId);
+      if (!tr || tr.muted) continue;
+      if (playheadSec < c.startSec || playheadSec > c.startSec + c.durationSec) continue;
+      const asset = assetMap.get(c.assetId);
+      const frac = Math.min(0.99, Math.max(0, (playheadSec - c.startSec) / Math.max(0.1, c.durationSec)));
+      const peaks = asset?.waveformPeaks;
+      const rawPeak =
+        peaks && peaks.length > 0
+          ? peaks[Math.min(peaks.length - 1, Math.floor(frac * peaks.length))]
+          : 0.45 + 0.25 * Math.abs(Math.sin(playheadSec * 14));
+      const gain = Math.pow(10, (c.audio.volumeDb + masterDb) / 20);
+      const panL = c.audio.pan > 0 ? 1 - c.audio.pan * 0.6 : 1;
+      const panR = c.audio.pan < 0 ? 1 + c.audio.pan * 0.6 : 1;
+      levelL = Math.min(1, levelL + rawPeak * gain * panL);
+      levelR = Math.min(1, levelR + rawPeak * gain * panR * (0.94 + 0.08 * Math.cos(playheadSec * 19)));
+    }
+  }
+
+  const segCount = 24;
+  const activeL = Math.round(levelL * segCount);
+  const activeR = Math.round(levelR * segCount);
+
+  return (
+    <aside className="tl-db-meter" aria-label="Medidor de audio Master en dB" title={`Master Audio (${masterDb.toFixed(1)} dB)`}>
+      <div className="tl-db-bars">
+        {[activeL, activeR].map((active, chIdx) => (
+          <div key={chIdx} className="tl-db-col">
+            {Array.from({ length: segCount }, (_, idx) => {
+              const fromBottom = segCount - 1 - idx;
+              const lit = fromBottom < active;
+              const color =
+                fromBottom >= segCount - 3
+                  ? '#B90101'
+                  : fromBottom >= segCount - 7
+                  ? '#E8B04B'
+                  : '#5CCB5F';
+              return (
+                <span
+                  key={idx}
+                  className="tl-db-seg"
+                  style={{ background: lit ? color : '#1d1522', opacity: lit ? 1 : 0.7 }}
+                />
+              );
+            })}
+          </div>
+        ))}
+        <div className="tl-db-scale">
+          {DB_MARKS.map((mark) => (
+            <span key={mark}>{mark}</span>
+          ))}
+        </div>
+      </div>
+      <div className="tl-db-footer">dB</div>
+    </aside>
   );
 }
 
@@ -58,15 +134,18 @@ export function TimelinePanel() {
   const toggleTrackFlag = useEditorStore((s) => s.toggleTrackFlag);
   const insertClipRange = useEditorStore((s) => s.insertClipRange);
   const duplicateClip = useEditorStore((s) => s.duplicateClip);
+  const shiftClipsFromTime = useEditorStore((s) => s.shiftClipsFromTime);
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClipStart = useEditorStore((s) => s.trimClipStart);
   const trimClipEnd = useEditorStore((s) => s.trimClipEnd);
+  const updateClipSpeed = useEditorStore((s) => s.updateClipSpeed);
   const splitClipAtTime = useEditorStore((s) => s.splitClipAtTime);
   const unlinkClip = useEditorStore((s) => s.unlinkClip);
   const deleteClip = useEditorStore((s) => s.deleteClip);
   const rippleDeleteClip = useEditorStore((s) => s.rippleDeleteClip);
   const toggleClipReverse = useEditorStore((s) => s.toggleClipReverse);
   const createFreezeFrameAtPlayhead = useEditorStore((s) => s.createFreezeFrameAtPlayhead);
+  const addOverlayFromTemplate = useEditorStore((s) => s.addOverlayFromTemplate);
   const updateOverlay = useEditorStore((s) => s.updateOverlay);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
@@ -74,6 +153,7 @@ export function TimelinePanel() {
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const assetMap = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
 
   useEffect(() => {
@@ -145,7 +225,22 @@ export function TimelinePanel() {
     }
   };
 
-  // HTML5 Drag & Drop desde Media Bin o Monitor de Origen directo a cualquier pista y tiempo
+  const startHandPan = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (tool !== 'hand' || !scrollRef.current) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startScroll = scrollRef.current.scrollLeft;
+    const onMove = (ev: PointerEvent) => {
+      if (scrollRef.current) scrollRef.current.scrollLeft = startScroll - (ev.clientX - startX);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const onLaneDragOver = (e: DragEvent<HTMLDivElement>, track: Track) => {
     if (track.kind === 'subtitle' || track.locked) return;
     if (!e.dataTransfer.types.includes('application/x-tlalne-asset')) return;
@@ -180,7 +275,7 @@ export function TimelinePanel() {
         mode,
       });
     } catch {
-      // Ignore malformed drop payload
+      // Ignore malformed payload
     }
   };
 
@@ -189,8 +284,13 @@ export function TimelinePanel() {
     clip: TimelineClip,
     mode: 'move' | 'trim-left' | 'trim-right'
   ) => {
-    if (e.button === 2) return; // Right click handled by context menu
+    if (e.button === 2) return;
+    if (tool === 'hand') {
+      startHandPan(e);
+      return;
+    }
     e.stopPropagation();
+
     if (tool === 'blade' && mode === 'move') {
       const rect = e.currentTarget.parentElement?.getBoundingClientRect();
       if (rect) {
@@ -200,11 +300,33 @@ export function TimelinePanel() {
       return;
     }
 
+    if (tool === 'text') {
+      addOverlayFromTemplate('title-card');
+      setTool('select');
+      return;
+    }
+
     setSelectedClipId(clip.id);
     const startX = e.clientX;
     const startY = e.clientY;
     const origStart = clip.startSec;
     const origEnd = clip.startSec + clip.durationSec;
+    const origSourceSpan = Math.max(0.1, clip.sourceOutSec - clip.sourceInSec);
+
+    // Herramienta Seleccionar Pista Hacia Adelante (A): arrastra todos los clips desde este punto
+    if (tool === 'track-select' && mode === 'move') {
+      let appliedDelta = 0;
+      const onUp = (ev: PointerEvent) => {
+        const dxSec = (ev.clientX - startX) / zoomPxPerSec;
+        if (Math.abs(dxSec) >= 0.05) {
+          appliedDelta = Math.round(dxSec * 100) / 100;
+          shiftClipsFromTime(origStart, appliedDelta);
+        }
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointerup', onUp);
+      return;
+    }
 
     const compatibleTracks = project.tracks.filter((t) =>
       clip.kind === 'audio' ? t.kind === 'audio' : t.kind === 'video'
@@ -212,6 +334,12 @@ export function TimelinePanel() {
 
     const onMove = (ev: PointerEvent) => {
       const dxSec = (ev.clientX - startX) / zoomPxPerSec;
+      if (tool === 'rate-stretch' && mode === 'trim-right') {
+        const targetDur = Math.max(0.2, origEnd - origStart + dxSec);
+        const nextSpeed = Math.min(4, Math.max(0.25, Math.round((origSourceSpan / targetDur) * 100) / 100));
+        updateClipSpeed(clip.id, nextSpeed);
+        return;
+      }
       if (mode === 'move') {
         const candidate = snapTime(origStart + dxSec, clip.id);
         let nextTrackId = clip.trackId;
@@ -310,22 +438,57 @@ export function TimelinePanel() {
 
   return (
     <section className="tl-timeline-shell">
-      <div className="tl-toolbar" aria-label="Herramientas del timeline">
+      {/* Barra vertical de herramientas exacta a Adobe Premiere Pro 2027 */}
+      <div className="tl-toolbar" aria-label="Barra de herramientas Premiere">
         <button type="button" className={`tl-tool-btn ${tool === 'select' ? 'active' : ''}`} title="Selección (V)" onClick={() => setTool('select')}>
-          V
+          ↖
         </button>
-        <button type="button" className={`tl-tool-btn ${tool === 'blade' ? 'active-blade' : ''}`} title="Cuchilla / Cortar (C)" onClick={() => setTool('blade')}>
-          C
+        <button
+          type="button"
+          className={`tl-tool-btn ${tool === 'track-select' ? 'active' : ''}`}
+          title="Seleccionar pista hacia adelante (A): arrastra un clip para mover todo lo posterior"
+          onClick={() => setTool('track-select')}
+        >
+          ⇥
         </button>
-        <button type="button" className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`} title="Imán / Snapping (S)" onClick={toggleSnap}>
-          S
+        <button
+          type="button"
+          className={`tl-tool-btn ${tool === 'rate-stretch' ? 'active' : ''}`}
+          title="Ampliar velocidad / Rate Stretch (R): estira el borde derecho del clip para ajustar su velocidad"
+          onClick={() => setTool('rate-stretch')}
+        >
+          ↔
         </button>
-        <button type="button" className="tl-tool-btn" title="Desvincular audio/video (Ctrl+L)" onClick={() => selectedClipId && unlinkClip(selectedClipId)}>
-          U
+        <button
+          type="button"
+          className={`tl-tool-btn ${tool === 'blade' ? 'active-blade' : ''}`}
+          title="Cuchilla / Razor (C)"
+          onClick={() => setTool('blade')}
+        >
+          ✂
         </button>
-        <button type="button" className="tl-tool-btn" title="Borrado Ripple (Shift+Del)" onClick={() => selectedClipId && rippleDeleteClip(selectedClipId)}>
-          R
+        <button
+          type="button"
+          className={`tl-tool-btn ${tool === 'hand' ? 'active' : ''}`}
+          title="Mano (H): arrastra para desplazar el timeline"
+          onClick={() => setTool('hand')}
+        >
+          ✋
         </button>
+        <button
+          type="button"
+          className={`tl-tool-btn ${tool === 'text' ? 'active' : ''}`}
+          title="Texto / Título Códice Pixel (T)"
+          onClick={() => {
+            addOverlayFromTemplate('title-card');
+            setTool('select');
+          }}
+        >
+          T
+        </button>
+
+        <div className="tl-tool-sep" />
+
         <button type="button" className="tl-tool-btn" title="Deshacer (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
           ↶
         </button>
@@ -334,30 +497,51 @@ export function TimelinePanel() {
         </button>
       </div>
 
+      {/* Cronología principal */}
       <div className="tl-timeline-main">
         <div className="tl-timeline-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span className="dk-tab" style={{ fontSize: 12, padding: '2px 10px 2px 8px' }}>
-              Timeline
+              Cronología
             </span>
-            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('video')}>+ Video</button>
-            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('audio')}>+ Audio</button>
-            <button type="button" className="dk-btn-ghost" title="Cortar en el cabezal (Ctrl+K)" onClick={() => splitClipAtTime(playheadSec, selectedClipId ?? undefined)}>
-              Cortar
+            <span className="dk-timecode" style={{ fontSize: 13, color: 'var(--cian)', marginRight: 4 }}>
+              {formatTimecode(playheadSec, project.settings.fps)}
+            </span>
+            <button
+              type="button"
+              className={`tl-mini-btn ${snapEnabled ? 'active' : ''}`}
+              title="Ajuste magnético / Snapping (S)"
+              onClick={toggleSnap}
+            >
+              🧲 Imán
             </button>
             <button
               type="button"
-              className="dk-btn-ghost"
+              className="tl-mini-btn"
+              title="Desvincular audio/video (Ctrl+L)"
+              disabled={!selectedClipId}
+              onClick={() => selectedClipId && unlinkClip(selectedClipId)}
+            >
+              ⛓ Desvincular
+            </button>
+            <button type="button" className="tl-mini-btn" title="Cortar en el cabezal (Ctrl+K)" onClick={() => splitClipAtTime(playheadSec, selectedClipId ?? undefined)}>
+              ✂ Cortar
+            </button>
+            <button
+              type="button"
+              className="tl-mini-btn"
               title="Crear cuadro congelado (F)"
               disabled={!selectedClipId}
               onClick={() => selectedClipId && createFreezeFrameAtPlayhead(selectedClipId)}
             >
-              Congelar
+              ❄ Congelar
             </button>
+            <button type="button" className="tl-mini-btn" onClick={() => addTrack('video')}>+V</button>
+            <button type="button" className="tl-mini-btn" onClick={() => addTrack('audio')}>+A</button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ color: 'var(--gris)' }}>Zoom (Ctrl+Rueda)</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ color: 'var(--gris)', fontSize: 10 }}>Zoom</span>
             <input
               type="range"
               min={20}
@@ -365,13 +549,18 @@ export function TimelinePanel() {
               value={zoomPxPerSec}
               onChange={(e) => setZoomPxPerSec(Number(e.target.value))}
               aria-label="Zoom del timeline"
-              style={{ accentColor: 'var(--cian)', width: 110 }}
+              style={{ accentColor: 'var(--cian)', width: 96 }}
             />
           </div>
         </div>
 
-        <div className="tl-timeline-scroll dk-scrollbar" onWheel={onTimelineWheel}>
-          <div className="tl-timeline-grid" style={{ width: `${118 + laneWidthPx}px` }}>
+        <div
+          ref={scrollRef}
+          className={`tl-timeline-scroll dk-scrollbar ${tool === 'hand' ? 'tl-cursor-hand' : ''}`}
+          onWheel={onTimelineWheel}
+          onPointerDown={tool === 'hand' ? startHandPan : undefined}
+        >
+          <div className="tl-timeline-grid" style={{ width: `${112 + laneWidthPx}px` }}>
             <div className="tl-ruler-corner">PISTAS</div>
             <div ref={rulerRef} className="tl-ruler" style={{ width: laneWidthPx }} onPointerDown={onRulerPointerDown}>
               {ticks.map((t) => (
@@ -433,6 +622,7 @@ export function TimelinePanel() {
                     onDragLeave={() => setDropIndicator((cur) => (cur?.trackId === track.id ? null : cur))}
                     onDrop={(e) => onLaneDrop(e, track)}
                     onPointerDown={(e) => {
+                      if (tool === 'hand') return;
                       if (e.target === e.currentTarget) {
                         setSelectedClipId(null);
                         setSelectedOverlayId(null);
@@ -472,6 +662,7 @@ export function TimelinePanel() {
                           )}
                           <div className="tl-trim-handle tl-trim-handle--left" onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')} />
                           <span className="tl-clip-label">{clip.name}</span>
+                          {clip.speed !== 1 && <span className="tl-clip-time-badge">{clip.speed.toFixed(1)}x</span>}
                           {clip.reversed && <span className="tl-clip-time-badge" title="Reversa">REV</span>}
                           {clip.freezeFrameSec !== null && <span className="tl-clip-time-badge" title="Freeze Frame">FRZ</span>}
                           {hasActiveEffects(clip) && <span className="tl-clip-fx-badge" title="Efectos / Color / LUT">FX</span>}
@@ -526,10 +717,13 @@ export function TimelinePanel() {
               );
             })}
 
-            <div className="tl-playhead" style={{ left: `${118 + playheadSec * zoomPxPerSec}px` }} />
+            <div className="tl-playhead" style={{ left: `${112 + playheadSec * zoomPxPerSec}px` }} />
           </div>
         </div>
       </div>
+
+      {/* Medidor Stereo Master dB vertical (exacto a la derecha de la cronología en Premiere Pro 2027) */}
+      <AudioMasterMeter />
 
       {ctxMenu && (
         <div

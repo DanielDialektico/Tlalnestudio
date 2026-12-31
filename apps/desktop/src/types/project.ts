@@ -1,6 +1,6 @@
 export type TrackKind = 'video' | 'audio' | 'subtitle';
 export type ClipKind = 'video' | 'audio' | 'image';
-export type EditorTool = 'select' | 'blade';
+export type EditorTool = 'select' | 'track-select' | 'rate-stretch' | 'blade' | 'hand' | 'text';
 export type SafeGuideMode = 'none' | 'title' | 'stories' | 'feed';
 export type AspectPresetId = 'youtube-1080' | 'youtube-4k' | 'stories-916' | 'feed-45';
 export type SubtitlePreset = 'dialektico-classic' | 'dialektico-karaoke' | 'dialektico-pixel';

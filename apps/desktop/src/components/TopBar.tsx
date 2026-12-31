@@ -4,17 +4,26 @@ import { getDesktopApi } from '../services/desktopBridge';
 import { exportInteropProject, importInteropFile, type WorkerHealth } from '../services/workerClient';
 import { ASPECT_PRESETS, type TlalneProject } from '../types/project';
 
-export type WorkspaceTab = 'editing' | 'color' | 'audio' | 'subtitles' | 'ai';
+export type PremiereMode = 'import' | 'edit' | 'color' | 'export';
+export type EditSubWorkspace = 'editing' | 'audio' | 'subtitles' | 'ai';
 
 interface TopBarProps {
   health: WorkerHealth | null;
-  workspace: WorkspaceTab;
-  onSelectWorkspace: (ws: WorkspaceTab) => void;
-  onOpenExport: () => void;
+  mode: PremiereMode;
+  editSubWorkspace: EditSubWorkspace;
+  onSelectMode: (mode: PremiereMode) => void;
+  onSelectEditSubWorkspace: (ws: EditSubWorkspace) => void;
   onOpenShortcuts: () => void;
 }
 
-export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onOpenShortcuts }: TopBarProps) {
+export function TopBar({
+  health,
+  mode,
+  editSubWorkspace,
+  onSelectMode,
+  onSelectEditSubWorkspace,
+  onOpenShortcuts,
+}: TopBarProps) {
   const project = useEditorStore((s) => s.project);
   const setProjectName = useEditorStore((s) => s.setProjectName);
   const updateSettings = useEditorStore((s) => s.updateSettings);
@@ -102,15 +111,56 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
 
   return (
     <header className="tl-topbar">
-      <div className="tl-brand">
-        <img
-          src="./brand/isotipo-ia.svg"
-          alt="Dialéktico"
-          className="tl-brand-iso dk-pixel-icon"
-          width={24}
-          height={24}
-        />
-        <span className="tl-brand-title">TLALNESTUDIO</span>
+      {/* Izquierda: Identidad Dialéktico + 4 etapas estilo Premiere Pro 2027 */}
+      <div className="tl-topbar-left">
+        <div className="tl-brand" title="Tlalnestudio · Dialéktico Códice Pixel">
+          <img
+            src="./brand/isotipo-ia.svg"
+            alt="Dialéktico"
+            className="tl-brand-iso dk-pixel-icon"
+            width={22}
+            height={22}
+          />
+          <span className="tl-brand-title">TLALNESTUDIO</span>
+        </div>
+
+        <nav className="tl-mode-nav" aria-label="Modos principales estilo Premiere">
+          {(
+            [
+              { id: 'import', label: 'Importar' },
+              { id: 'edit', label: 'Editar' },
+              { id: 'color', label: 'Color' },
+              { id: 'export', label: 'Exportar' },
+            ] as { id: PremiereMode; label: string }[]
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`tl-mode-btn ${mode === m.id ? 'active' : ''}`}
+              onClick={() => onSelectMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </nav>
+
+        {mode === 'edit' && (
+          <select
+            className="tl-select tl-subws-select"
+            aria-label="Espacio de trabajo de edición"
+            value={editSubWorkspace}
+            onChange={(e) => onSelectEditSubWorkspace(e.target.value as EditSubWorkspace)}
+          >
+            <option value="editing">Edición</option>
+            <option value="audio">Audio</option>
+            <option value="subtitles">Subtítulos</option>
+            <option value="ai">IA Fondo</option>
+          </select>
+        )}
+      </div>
+
+      {/* Centro: Nombre del proyecto (como Premiere Pro 2027) */}
+      <div className="tl-topbar-center">
         <input
           className="tl-project-name"
           aria-label="Nombre del proyecto"
@@ -119,33 +169,13 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
         />
       </div>
 
-      <nav className="tl-workspaces" aria-label="Espacios de trabajo">
-        {(
-          [
-            { id: 'editing', label: 'Edición' },
-            { id: 'color', label: 'Color' },
-            { id: 'audio', label: 'Audio' },
-            { id: 'subtitles', label: 'Subtítulos' },
-            { id: 'ai', label: 'IA Fondo' },
-          ] as { id: WorkspaceTab; label: string }[]
-        ).map((ws) => (
-          <button
-            key={ws.id}
-            type="button"
-            className={`tl-ws-btn ${workspace === ws.id ? 'active' : ''}`}
-            onClick={() => onSelectWorkspace(ws.id)}
-          >
-            {ws.label}
-          </button>
-        ))}
-      </nav>
-
+      {/* Derecha: Acciones de archivo, formato, atajos, estado GPU */}
       <div className="tl-topbar-actions">
-        <button className="dk-btn-ghost" type="button" onClick={() => newProject()}>
+        <button className="dk-btn-ghost tl-top-compact-btn" type="button" onClick={() => newProject()}>
           Nuevo
         </button>
         <button
-          className="dk-btn-ghost"
+          className="dk-btn-ghost tl-top-compact-btn"
           type="button"
           title="Abrir .tlalne, Premiere Pro (.prproj / .xml) u OpenTimelineIO (.otio)"
           onClick={() => void handleOpenClick()}
@@ -162,11 +192,11 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
             e.target.value = '';
           }}
         />
-        <button className="dk-btn-ghost" type="button" onClick={handleSave}>
+        <button className="dk-btn-ghost tl-top-compact-btn" type="button" onClick={handleSave}>
           Guardar
         </button>
         <select
-          className="tl-select"
+          className="tl-select tl-top-compact-sel"
           aria-label="Exportar secuencia interoperable"
           defaultValue=""
           onChange={(e) => {
@@ -175,15 +205,15 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
           }}
         >
           <option value="" disabled>
-            Interop...
+            Interop
           </option>
-          <option value="otio">OpenTimelineIO (.otio)</option>
-          <option value="xml">Premiere XML (.xml)</option>
-          <option value="edl">CMX 3600 (.edl)</option>
+          <option value="otio">.otio</option>
+          <option value="xml">Premiere .xml</option>
+          <option value="edl">CMX .edl</option>
         </select>
 
         <select
-          className="tl-select"
+          className="tl-select tl-top-compact-sel"
           aria-label="Formato de secuencia"
           value={activePreset}
           onChange={(e) => {
@@ -198,7 +228,7 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
           ))}
         </select>
 
-        <button className="dk-btn-ghost" type="button" title="Personalizar atajos de teclado" onClick={onOpenShortcuts}>
+        <button className="dk-btn-ghost tl-top-compact-btn" type="button" title="Personalizar atajos de teclado" onClick={onOpenShortcuts}>
           Atajos
         </button>
 
@@ -211,12 +241,8 @@ export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onO
           }
         >
           <span className={`tl-dot ${health?.capabilities.nvenc ? 'tl-dot--nvenc' : health ? 'tl-dot--ok' : ''}`} />
-          {health?.capabilities.nvenc ? 'RTX · NVENC' : health ? 'Worker' : 'Offline'}
+          {health?.capabilities.nvenc ? 'RTX' : health ? 'CPU' : 'Off'}
         </div>
-
-        <button className="dk-btn-primary" type="button" onClick={onOpenExport}>
-          Exportar
-        </button>
       </div>
     </header>
   );

@@ -216,6 +216,7 @@ interface EditorState {
     }
   ) => void;
   duplicateClip: (clipId: string) => void;
+  shiftClipsFromTime: (fromSec: number, deltaSec: number) => void;
   moveClip: (clipId: string, newStartSec: number, newTrackId?: string) => void;
   trimClipStart: (clipId: string, newStartSec: number) => void;
   trimClipEnd: (clipId: string, newEndSec: number) => void;
@@ -1141,4 +1142,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedOverlayId: state.selectedOverlayId === overlayId ? null : state.selectedOverlayId,
       statusMessage: 'Plantilla gráfica eliminada',
     })),
+
+  shiftClipsFromTime: (fromSec, deltaSec) =>
+    set((state) => {
+      if (Math.abs(deltaSec) < 0.01) return state;
+      const lockedIds = new Set(state.project.tracks.filter((t) => t.locked).map((t) => t.id));
+      const clips = state.project.clips.map((c) => {
+        if (lockedIds.has(c.trackId) || c.startSec < fromSec - 0.01) return c;
+        return { ...c, startSec: Math.max(0, Math.round((c.startSec + deltaSec) * 1000) / 1000) };
+      });
+      const overlays = (state.project.overlays ?? []).map((o) =>
+        o.startSec < fromSec - 0.01 ? o : { ...o, startSec: Math.max(0, Math.round((o.startSec + deltaSec) * 1000) / 1000) }
+      );
+      return {
+        ...pushHistory(state, { ...state.project, clips, overlays }),
+        statusMessage: `Desplazamiento hacia adelante: ${deltaSec >= 0 ? '+' : ''}${deltaSec.toFixed(2)}s`,
+      };
+    }),
 }));

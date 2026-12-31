@@ -2,6 +2,18 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [0.6.0-dev] · 2026-12-31
+
+### Interfaz espejo de Adobe Premiere Pro 2027 (en estilo Dialéktico Códice Pixel)
+- **Barra superior de 4 etapas estilo Premiere Pro 2027 (`TopBar.tsx`):** modos **`Importar` | `Editar` | `Color` | `Exportar`**, selector de espacio de trabajo dentro de `Editar` (`Edición`, `Audio`, `Subtítulos`, `IA Fondo`) y título de proyecto centrado.
+- **Modo `Editar` reorganizado exactamente como Premiere Pro 2027 (`App.tsx`):**
+  - **Fila superior:** **`Origen`** (`SourceMonitor` siempre acoplado con controles In/Out, calidad `1/2`/`Completa`, inserción `V+A`/`Solo V`/`Solo A` y cámara PNG) + **`Programa`** (`ProgramMonitor` con cámara PNG, scrubber, zoom y guías) + **`Propiedades`** (`InspectorPanel`).
+  - **Fila inferior:** **`Proyecto`** (`MediaBin` reubicado abajo a la izquierda con buscador, vista Cuadrícula/Lista, slider de tamaño de miniaturas y pestaña `Plantillas`) + **Barra vertical de herramientas Premiere** (`V` Selección, `A` Seleccionar pista adelante, `R` Ampliar velocidad/Rate Stretch, `C` Cuchilla, `H` Mano, `T` Texto) + **`Cronología`** + **Medidor Stereo dB Master vertical (`0` a `-54 dB`)** fijo a la derecha.
+- **Modo `Importar` (`ImportWorkspace.tsx`):** biblioteca filtrable por tipo, cuadrícula grande de tarjetas, importación nativa sin copia HTTP y panel derecho **`Importar configuración`** (secuencia + inserción automática).
+- **Modo `Color`:** Monitor de Programa amplio arriba, controles Lumetri / Aleacor RGB Scope / LUTs `.cube` / Pixel Art abajo y **`ClipGrid`** a la derecha para saltar entre planos.
+- **Modo `Exportar` (`ExportWorkspace.tsx`):** columnas `Destinos`, `Ajustes`, preview en vivo y resumen **`Origen` vs `Salida`** + tamaño estimado + botón nativo «Abrir carpeta del MP4».
+- **Parser `.prproj` actualizado a Premiere Pro 2027 (`interop.py`):** resuelve la cadena real `VideoClipTrackItem -> SubClip(ObjectRef) -> VideoClip(ObjectRef) -> Source -> Media(ObjectURef)`, verificado con un archivo `.prproj` real de Premiere 27.0.
+
 ## [0.5.0-dev] · 2026-12-31
 
 ### Ejecutable nativo de escritorio (`Tlalnestudio.exe`), importador `.prproj` y auditoría UX Premiere

@@ -65,6 +65,15 @@ export function useShortcuts() {
         store.setTool('select');
       } else if (matchesCombo(e, bindings.toolBlade)) {
         store.setTool('blade');
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        store.setTool('track-select');
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        store.setTool('rate-stretch');
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'h') {
+        store.setTool('hand');
+      } else if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === 't') {
+        store.setTool('text');
+        store.addOverlayFromTemplate('title-card');
       } else if (matchesCombo(e, bindings.toggleSnap)) {
         store.toggleSnap();
       } else if (matchesCombo(e, bindings.shuttleRev)) {

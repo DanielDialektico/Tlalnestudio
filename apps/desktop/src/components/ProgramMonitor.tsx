@@ -409,6 +409,31 @@ export function ProgramMonitor() {
   const updateOverlay = useEditorStore((s) => s.updateOverlay);
 
   const [monitorZoom, setMonitorZoom] = useState<'fit' | '50' | '100' | '150'>('fit');
+  const stageFrameRef = useRef<HTMLDivElement | null>(null);
+  const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
+
+  const exportProgramSnapshot = () => {
+    const frame = stageFrameRef.current;
+    if (!frame) return;
+    const vid = frame.querySelector('video') as HTMLVideoElement | null;
+    const cvs = frame.querySelector('canvas') as HTMLCanvasElement | null;
+    const img = frame.querySelector('img.tl-monitor-layer') as HTMLImageElement | null;
+    const out = document.createElement('canvas');
+    out.width = project.settings.width;
+    out.height = project.settings.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, out.width, out.height);
+    if (cvs && cvs.width > 0) ctx.drawImage(cvs, 0, 0, out.width, out.height);
+    else if (vid && vid.videoWidth > 0) ctx.drawImage(vid, 0, 0, out.width, out.height);
+    else if (img && img.naturalWidth > 0) ctx.drawImage(img, 0, 0, out.width, out.height);
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = `${project.name.replace(/[^a-z0-9-_]+/gi, '_')}_${Math.round(playheadSec * 10)}.png`;
+    a.click();
+    setStatusMessage('Fotograma PNG exportado desde Monitor de Programa.');
+  };
 
   const duration = useMemo(() => {
     const base = getProjectDuration(project.clips, project.subtitleCues);
@@ -515,7 +540,7 @@ export function ProgramMonitor() {
   return (
     <section className="tl-monitor">
       <div className="tl-panel-header">
-        <span className="dk-tab dk-tab--cian">Monitor de Programa</span>
+        <span className="dk-tab dk-tab--cian">Programa: {project.name}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 11, color: 'var(--gris)' }}>
             {project.settings.width}×{project.settings.height} · {project.settings.fps} fps
@@ -546,7 +571,7 @@ export function ProgramMonitor() {
       </div>
 
       <div className="tl-monitor-stage">
-        <div className="tl-monitor-frame" style={frameStyle}>
+        <div ref={stageFrameRef} className="tl-monitor-frame" style={frameStyle}>
           {activeVideoClips.map((clip) => {
             const asset = assetMap.get(clip.assetId);
             const src = resolveWorkerUrl(asset?.streamUrl ?? asset?.localObjectUrl);
@@ -777,6 +802,9 @@ export function ProgramMonitor() {
           </button>
           <button className="dk-btn-ghost" type="button" title="Cuadro adelante (→)" onClick={() => stepFrame(1)}>
             &gt;
+          </button>
+          <button className="dk-btn-ghost" type="button" title="Exportar fotograma PNG" onClick={exportProgramSnapshot}>
+            📷
           </button>
         </div>
 

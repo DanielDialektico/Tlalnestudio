@@ -14,6 +14,7 @@ from .luts import get_lut_path
 from .matting import get_matte_file
 from .media import EXPORT_DIR, detect_gpu_and_encoders, find_binary, load_asset_meta
 from .models import ExportRequest, Keyframe, TimelineClip, TlalneProject
+from .overlays import render_overlay_png
 from .subtitles import generate_ass
 
 
@@ -106,6 +107,7 @@ def build_ffmpeg_command(
     output_path: Path,
     encoder: str,
     ass_path: Path | None = None,
+    overlay_items: list[tuple[Path, float, float]] | None = None,
 ) -> tuple[list[str], float]:
     ffmpeg = find_binary("ffmpeg")
     if not ffmpeg:
@@ -362,6 +364,18 @@ def build_ffmpeg_command(
         )
         current_v = next_v
 
+    # Plantillas gráficas Códice Pixel (Fase 6)
+    if overlay_items:
+        for ov_i, (ov_path, ov_start, ov_end) in enumerate(overlay_items):
+            cmd.extend(["-loop", "1", "-t", f"{total_duration:.3f}", "-i", str(ov_path)])
+            ov_input = input_idx
+            input_idx += 1
+            next_v = f"v_ov_{ov_i}"
+            filter_parts.append(
+                f"[{current_v}][{ov_input}:v]overlay=0:0:eof_action=pass:enable='between(t,{ov_start:.3f},{ov_end:.3f})'[{next_v}]"
+            )
+            current_v = next_v
+
     # Quemado de subtítulos (.ass)
     if ass_path is not None and ass_path.exists():
         escaped = _escape_ffmpeg_filter_path(ass_path)
@@ -515,21 +529,28 @@ def _run_job(job: ExportJob, req: ExportRequest, output_path: Path, encoder: str
     job.encoder_used = encoder
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
     ass_path: Path | None = None
+    overlay_items: list[tuple[Path, float, float]] = []
     try:
-        if req.burnSubtitles and req.project.subtitleCues:
-            tmp_dir = tempfile.TemporaryDirectory(prefix="tlalne_sub_")
+        w = req.width or req.project.settings.width
+        h = req.height or req.project.settings.height
+        if (req.burnSubtitles and req.project.subtitleCues) or req.project.overlays:
+            tmp_dir = tempfile.TemporaryDirectory(prefix="tlalne_render_")
+        if req.project.overlays and tmp_dir is not None:
+            for idx, ov in enumerate(req.project.overlays):
+                ov_png = Path(tmp_dir.name) / f"overlay_{idx}.png"
+                render_overlay_png(ov, w, h, ov_png)
+                overlay_items.append((ov_png, ov.startSec, ov.startSec + ov.durationSec))
+        if req.burnSubtitles and req.project.subtitleCues and tmp_dir is not None:
             ass_path = Path(tmp_dir.name) / "subtitles.ass"
-            w = req.width or req.project.settings.width
-            h = req.height or req.project.settings.height
             ass_content = generate_ass(req.project.subtitleCues, req.project.subtitleStyle, w, h)
             ass_path.write_text(ass_content, encoding="utf-8")
 
-        cmd, total_duration = build_ffmpeg_command(req, output_path, encoder, ass_path=ass_path)
+        cmd, total_duration = build_ffmpeg_command(req, output_path, encoder, ass_path=ass_path, overlay_items=overlay_items)
         job.command_preview = cmd
         ret, stderr_out = _execute_ffmpeg(cmd, job, total_duration)
 
         if ret != 0 and encoder != "libx264":
-            fallback_cmd, total_duration = build_ffmpeg_command(req, output_path, "libx264", ass_path=ass_path)
+            fallback_cmd, total_duration = build_ffmpeg_command(req, output_path, "libx264", ass_path=ass_path, overlay_items=overlay_items)
             job.encoder_used = "libx264 (fallback)"
             job.command_preview = fallback_cmd
             ret2, stderr2 = _execute_ffmpeg(fallback_cmd, job, total_duration)

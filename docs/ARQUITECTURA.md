@@ -31,6 +31,8 @@ Tlalnestudio es un editor de video no lineal (NLE) de escritorio diseñado como 
 │  • Exportación determinista filter_complex (FX, LUTs, audio EQ/LUFS,    │
 │    alphamerge y subtítulos .ass con h264_nvenc / libx264)               │
 │  • LUTs 3D .cube Dialéktico (/api/luts) + subida personalizada          │
+│  • Interoperabilidad OTIO / Premiere FCP7 XML / EDL (/api/interop/*)    │
+│  • Renderizador PNG RGBA de plantillas Códice Pixel (overlays.py)       │
 │  • Contratos activos: Fase 4 (faster-whisper CUDA) y Fase 5 (RVM/BiRefNet)│
 └─────────────────────────────────────────────────────────────────────────┘
 ```

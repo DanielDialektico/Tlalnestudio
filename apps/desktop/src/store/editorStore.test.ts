@@ -181,6 +181,24 @@ describe('Tlalnestudio editorStore', () => {
     expect(st.audioMaster.normalizeLufs).toBe(true);
   });
 
+  it('adds, updates, deletes Códice Pixel overlays with undo/redo', () => {
+    useEditorStore.getState().addOverlayFromTemplate('rpg-dialog', 1.5);
+    let overlays = useEditorStore.getState().project.overlays;
+    expect(overlays).toHaveLength(1);
+    expect(overlays[0].character).toBe('mmerf');
+
+    useEditorStore.getState().updateOverlay(overlays[0].id, { title: 'Kagnadi', accentColor: '#E8B04B' });
+    overlays = useEditorStore.getState().project.overlays;
+    expect(overlays[0].title).toBe('Kagnadi');
+    expect(overlays[0].accentColor).toBe('#E8B04B');
+
+    useEditorStore.getState().deleteOverlay(overlays[0].id);
+    expect(useEditorStore.getState().project.overlays).toHaveLength(0);
+
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().project.overlays).toHaveLength(1);
+  });
+
   it('serializes and reloads a .tlalne project cleanly', () => {
     const store = useEditorStore.getState();
     store.importAsset({ ...sampleVideo, localObjectUrl: 'blob:ephemeral' });

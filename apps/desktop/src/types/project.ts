@@ -208,6 +208,87 @@ export interface ProjectSettings {
   sampleRate: number;
 }
 
+export type GraphicOverlayKind = 'lower-third' | 'title-card' | 'rpg-dialog' | 'chapter-badge' | 'outro-dialektico';
+export type GraphicCharacter = 'none' | 'mmerf' | 'dialektico' | 'aelacor' | 'kagnadi';
+
+export interface GraphicOverlay {
+  id: string;
+  kind: GraphicOverlayKind;
+  title: string;
+  subtitle: string;
+  character: GraphicCharacter;
+  accentColor: string;
+  startSec: number;
+  durationSec: number;
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export interface GraphicTemplateSpec {
+  kind: GraphicOverlayKind;
+  label: string;
+  description: string;
+  defaultTitle: string;
+  defaultSubtitle: string;
+  defaultCharacter: GraphicCharacter;
+  defaultAccent: string;
+  defaultDurationSec: number;
+}
+
+export const GRAPHIC_TEMPLATES: GraphicTemplateSpec[] = [
+  {
+    kind: 'lower-third',
+    label: 'Lower Third Dialéktico',
+    description: 'Pestaña escalonada con nombre y subtítulo',
+    defaultTitle: 'Daniel Dialéktico',
+    defaultSubtitle: 'Ciencia de datos e IA',
+    defaultCharacter: 'none',
+    defaultAccent: '#730303',
+    defaultDurationSec: 4,
+  },
+  {
+    kind: 'title-card',
+    label: 'Título Códice Pixel',
+    description: 'Portada central de tema o episodio',
+    defaultTitle: 'Nuevo episodio',
+    defaultSubtitle: 'De los fundamentos a la frontera',
+    defaultCharacter: 'none',
+    defaultAccent: '#730303',
+    defaultDurationSec: 3.5,
+  },
+  {
+    kind: 'rpg-dialog',
+    label: 'Diálogo Griseam',
+    description: 'Cuadro estilo RPG con personaje pixel art',
+    defaultTitle: 'Mmerf',
+    defaultSubtitle: 'Revisa la fuente antes de publicar esta cifra.',
+    defaultCharacter: 'mmerf',
+    defaultAccent: '#FF66CC',
+    defaultDurationSec: 4.5,
+  },
+  {
+    kind: 'chapter-badge',
+    label: 'Pestaña de capítulo',
+    description: 'Etiqueta editorial arriba a la izquierda',
+    defaultTitle: '01 · Contexto',
+    defaultSubtitle: '',
+    defaultCharacter: 'none',
+    defaultAccent: '#3FE0D0',
+    defaultDurationSec: 3,
+  },
+  {
+    kind: 'outro-dialektico',
+    label: 'Cierre #Dialéktico',
+    description: 'Placa final con llamado a la acción',
+    defaultTitle: '#Dialéktico',
+    defaultSubtitle: 'dialektico.com',
+    defaultCharacter: 'dialektico',
+    defaultAccent: '#730303',
+    defaultDurationSec: 4,
+  },
+];
+
 export interface TlalneProject {
   schemaVersion: string;
   id: string;
@@ -219,6 +300,7 @@ export interface TlalneProject {
   subtitleCues: SubtitleCue[];
   subtitleStyle: SubtitleStyle;
   audioMaster: AudioMasterSettings;
+  overlays: GraphicOverlay[];
 }
 
 export interface AspectPreset {

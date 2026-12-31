@@ -1,88 +1,89 @@
 import { useEffect } from 'react';
 import { useEditorStore } from '../store/editorStore';
+import { matchesCombo, useShortcutsStore } from '../store/shortcutsStore';
 
 export function useShortcuts() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useShortcutsStore.getState().isCapturing) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
 
       const store = useEditorStore.getState();
-      const ctrl = e.ctrlKey || e.metaKey;
+      const { bindings } = useShortcutsStore.getState();
 
-      if (e.code === 'Space') {
+      if (matchesCombo(e, bindings.playPause)) {
         e.preventDefault();
         store.setIsPlaying(!store.isPlaying);
         return;
       }
-
-      if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      if (matchesCombo(e, bindings.undo)) {
         e.preventDefault();
         store.undo();
         return;
       }
-      if (ctrl && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) {
+      if (matchesCombo(e, bindings.redo) || matchesCombo(e, 'ctrl+y')) {
         e.preventDefault();
         store.redo();
         return;
       }
-      if (ctrl && e.key.toLowerCase() === 'k') {
+      if (matchesCombo(e, bindings.splitPlayhead)) {
         e.preventDefault();
         store.splitClipAtTime(store.playheadSec, store.selectedClipId ?? undefined);
         return;
       }
-      if (ctrl && e.key.toLowerCase() === 'l') {
+      if (matchesCombo(e, bindings.unlink)) {
         e.preventDefault();
         if (store.selectedClipId) store.unlinkClip(store.selectedClipId);
         return;
       }
-
-      if (!ctrl) {
-        switch (e.key.toLowerCase()) {
-          case 'v':
-            store.setTool('select');
-            break;
-          case 'c':
-            store.setTool('blade');
-            break;
-          case 's':
-            store.toggleSnap();
-            break;
-          case 'j':
-            store.setPlaybackRate(-1);
-            store.setIsPlaying(true);
-            break;
-          case 'k':
-            store.setIsPlaying(false);
-            store.setPlaybackRate(1);
-            break;
-          case 'l':
-            store.setPlaybackRate(store.isPlaying && store.playbackRate >= 1 ? Math.min(4, store.playbackRate * 2) : 1);
-            store.setIsPlaying(true);
-            break;
-          case 'arrowleft': {
-            e.preventDefault();
-            const step = 1 / (store.project.settings.fps || 30);
-            store.setPlayheadSec(Math.max(0, store.playheadSec - step));
-            break;
-          }
-          case 'arrowright': {
-            e.preventDefault();
-            const step = 1 / (store.project.settings.fps || 30);
-            store.setPlayheadSec(store.playheadSec + step);
-            break;
-          }
-          case 'delete':
-          case 'backspace':
-            if (store.selectedClipId) {
-              e.preventDefault();
-              if (e.shiftKey) store.rippleDeleteClip(store.selectedClipId);
-              else store.deleteClip(store.selectedClipId);
-            }
-            break;
+      if (matchesCombo(e, bindings.freezeFrame)) {
+        e.preventDefault();
+        if (store.selectedClipId) store.createFreezeFrameAtPlayhead(store.selectedClipId);
+        return;
+      }
+      if (matchesCombo(e, bindings.rippleDelete)) {
+        if (store.selectedClipId) {
+          e.preventDefault();
+          store.rippleDeleteClip(store.selectedClipId);
         }
+        return;
+      }
+      if (matchesCombo(e, bindings.deleteClip) || e.key === 'Backspace') {
+        if (store.selectedClipId) {
+          e.preventDefault();
+          store.deleteClip(store.selectedClipId);
+        } else if (store.selectedOverlayId) {
+          e.preventDefault();
+          store.deleteOverlay(store.selectedOverlayId);
+        }
+        return;
+      }
+      if (matchesCombo(e, bindings.toolSelect)) {
+        store.setTool('select');
+      } else if (matchesCombo(e, bindings.toolBlade)) {
+        store.setTool('blade');
+      } else if (matchesCombo(e, bindings.toggleSnap)) {
+        store.toggleSnap();
+      } else if (matchesCombo(e, bindings.shuttleRev)) {
+        store.setPlaybackRate(-1);
+        store.setIsPlaying(true);
+      } else if (matchesCombo(e, bindings.shuttleStop)) {
+        store.setIsPlaying(false);
+        store.setPlaybackRate(1);
+      } else if (matchesCombo(e, bindings.shuttleFwd)) {
+        store.setPlaybackRate(store.isPlaying && store.playbackRate >= 1 ? Math.min(4, store.playbackRate * 2) : 1);
+        store.setIsPlaying(true);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const step = 1 / (store.project.settings.fps || 30);
+        store.setPlayheadSec(Math.max(0, store.playheadSec - step));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = 1 / (store.project.settings.fps || 30);
+        store.setPlayheadSec(store.playheadSec + step);
       }
     };
 

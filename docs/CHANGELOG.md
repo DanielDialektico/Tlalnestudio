@@ -2,6 +2,33 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [0.4.0-dev] · 2026-12-31
+
+### Fase 6 — Interoperabilidad, plantillas Códice Pixel, atajos y laboratorio Blood
+- Esquema `.tlalne` actualizado a **`v1.3.0`** (retrocompatible con v1.0–v1.2): añade `overlays: GraphicOverlay[]`.
+- Implementado [`services/media-ai-worker/src/tlalne_worker/interop.py`](../services/media-ai-worker/src/tlalne_worker/interop.py) en Python puro:
+  - **OpenTimelineIO (`.otio`)** export + import (preserva `Gap.1`, `Clip.2`, `ExternalReference.1`, FPS, dimensiones y velocidades).
+  - **Premiere Pro / FCP7 XML (`.xml` `<xmeml version="4">`)** export + import para migrar secuencias desde Adobe Premiere Pro.
+  - **CMX 3600 EDL (`.edl`)** export con timecodes `HH:MM:SS:FF` y `* FROM CLIP NAME:`.
+  - Endpoints: `POST /api/interop/export`, `POST /api/interop/import`, `POST /api/interop/import-file`.
+- Implementado [`services/media-ai-worker/src/tlalne_worker/overlays.py`](../services/media-ai-worker/src/tlalne_worker/overlays.py) para renderizar placas RGBA **Códice Pixel** (muesca escalonada oficial + sprites pixel art de Griseam con `INTER_NEAREST`) e integradas en `renderer.py` antes del quemado de subtítulos `.ass`.
+- **Frontend (`apps/desktop`):**
+  - Sub-pestaña **Plantillas** en `MediaBin.tsx` con 5 plantillas Dialéktico reutilizables (`Lower Third`, `Título Códice Pixel`, `Diálogo Griseam`, `Pestaña de capítulo`, `Cierre #Dialéktico`).
+  - Pista **`G1` (Gráficos)** en `TimelinePanel.tsx`, preview en vivo en `ProgramMonitor.tsx` y editor completo en `InspectorPanel.tsx`.
+  - Atajos personalizables estilo Premiere persistidos en `localStorage` (`src/store/shortcutsStore.ts` + `ShortcutsModal.tsx` + nuevo atajo **`F`** para Freeze Frame).
+  - Menú **Interop...** y soporte `.otio`/`.xml` en el botón **Abrir** de `TopBar.tsx`.
+- Creado laboratorio opcional aislado en [`tools/tlalne-blood/`](../tools/tlalne-blood/) (`timeline_validator.blood` con `needs { std.sys.Fs }`, `fails { ValidationError }` y pruebas con `provide { std.sys.MemFs }`).
+- Documentación añadida en [docs/INTEROP_PLANTILLAS.md](INTEROP_PLANTILLAS.md).
+
+### Verificación ejecutada (v0.4.0)
+- `pnpm --dir apps/desktop typecheck`: OK (0 errores).
+- `pnpm --dir apps/desktop test` (`vitest run`): **15/15 pruebas PASSED** (`shortcutsStore.test.ts` 2/2 + `keyframes.test.ts` 4/4 + `editorStore.test.ts` 9/9).
+- `pnpm --dir apps/desktop build`: OK (`dist/` en 474 ms).
+- `uv run --directory services/media-ai-worker pytest -v -s`: **10/10 pruebas PASSED en 5.28 s**:
+  - Roundtrip `.otio` (con `Gap.1` preservado), roundtrip Premiere Pro `.xml` y `.edl` CMX 3600: OK.
+  - Exportación real FFmpeg NVENC con plantillas Códice Pixel (`lower-third` + `rpg-dialog` con sprite de **Mmerf**): **`encoderUsed=h264_nvenc`**, MP4 válido verificado con `ffprobe`.
+  - Fases 1–5 (worker, LUTs, FX/Pixel Art/audio LUFS, Whisper `cuda/float16`, RVM `DmlExecutionProvider` + `alphamerge`): OK.
+
 ## [0.3.0-dev] · 2026-12-31
 
 ### Fase 2 — Keyframes Bézier, transiciones y control de tiempo

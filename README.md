@@ -48,7 +48,7 @@ Consulta el análisis técnico completo (incluyendo la evaluación de **Blood** 
 | **Fase 3** | Color tipo Lumetri, 3 LUTs `.cube` Dialéktico + subida personalizada, scope Histograma RGB (Aleacor), **Shader Pixel Art Dialéktico (360px)**, Chroma Key, EQ 3 bandas, compresor, `afftdn` y `loudnorm` `-14 LUFS` | **Completada y verificada** |
 | **Fase 4** | Generación automática de subtítulos con `faster-whisper` (`cuda/float16`), pista dedicada, karaoke Dialéktico, `.srt/.ass`, quemado FFmpeg y corte de silencios | **Completada y verificada** |
 | **Fase 5** | Eliminación de fondo sin pantalla verde (`RobustVideoMatting` / `BiRefNet Lite` vía DirectML), `feather/choke`, caché alfa y composición `alphamerge` NVENC | **Completada y verificada** |
-| **Fase 6** | Interoperabilidad OpenTimelineIO (XML/EDL), plantillas Códice Pixel y laboratorio opcional en Blood (`tools/tlalne-blood`) | Planificada |
+| **Fase 6** | Interoperabilidad **OpenTimelineIO (`.otio`) / Premiere Pro XML (`.xml`) / CMX 3600 EDL**, 5 plantillas gráficas **Códice Pixel** (`G1`, PNG RGBA + Griseam), atajos personalizables y laboratorio opcional en **Blood** | **Completada y verificada** |
 
 ---
 
@@ -57,6 +57,7 @@ Consulta el análisis técnico completo (incluyendo la evaluación de **Blood** 
 - [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) — Arquitectura, evaluación de Blood y ecosistema open source.
 - [docs/EFECTOS_COLOR_AUDIO.md](docs/EFECTOS_COLOR_AUDIO.md) — Keyframes Bézier, transiciones, LUTs `.cube`, Pixel Art Dialéktico y cadena de audio/LUFS (Fases 2 y 3).
 - [docs/IA_PIPELINE.md](docs/IA_PIPELINE.md) — Pipeline real de Whisper CUDA (Fase 4) y RVM/BiRefNet DirectML (Fase 5).
+- [docs/INTEROP_PLANTILLAS.md](docs/INTEROP_PLANTILLAS.md) — OpenTimelineIO / Premiere XML / EDL, plantillas Códice Pixel, atajos personalizables y laboratorio Blood (Fase 6).
 - [docs/IDENTIDAD.md](docs/IDENTIDAD.md) — Sistema visual Dialéktico Códice Pixel aplicado al editor.
 - [docs/CHANGELOG.md](docs/CHANGELOG.md) — Registro detallado de avances y verificaciones.
 - [docs/SETUP.md](docs/SETUP.md) — Requisitos e instrucciones de arranque local en Windows.

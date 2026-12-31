@@ -311,3 +311,32 @@ export async function fetchLutContent(lutId: string): Promise<string | null> {
     return null;
   }
 }
+
+// --- Fase 6: Interoperabilidad OpenTimelineIO / Premiere Pro XML / CMX 3600 EDL ---
+
+export async function exportInteropProject(project: TlalneProject, format: 'otio' | 'xml' | 'edl'): Promise<string> {
+  const res = await fetch(`${WORKER_BASE_URL}/api/interop/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project, format }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `No se pudo exportar a .${format}`);
+  }
+  return await res.text();
+}
+
+export async function importInteropFile(file: File): Promise<TlalneProject> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${WORKER_BASE_URL}/api/interop/import-file`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || 'No se pudo importar la secuencia OTIO/XML');
+  }
+  return (await res.json()) as TlalneProject;
+}

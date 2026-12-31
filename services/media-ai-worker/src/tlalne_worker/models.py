@@ -203,8 +203,26 @@ class ProjectSettings(BaseModel):
     sampleRate: int = 48000
 
 
+GraphicOverlayKind = Literal["lower-third", "title-card", "rpg-dialog", "chapter-badge", "outro-dialektico"]
+GraphicCharacter = Literal["none", "mmerf", "dialektico", "aelacor", "kagnadi"]
+
+
+class GraphicOverlay(BaseModel):
+    id: str
+    kind: GraphicOverlayKind = "lower-third"
+    title: str = "Título"
+    subtitle: str = ""
+    character: GraphicCharacter = "none"
+    accentColor: str = "#730303"
+    startSec: float = Field(default=0.0, ge=0.0)
+    durationSec: float = Field(default=3.0, gt=0.0)
+    x: float = 0.0
+    y: float = 0.0
+    scale: float = Field(default=1.0, gt=0.1, le=3.0)
+
+
 class TlalneProject(BaseModel):
-    schemaVersion: str = "1.2.0"
+    schemaVersion: str = "1.3.0"
     id: str
     name: str
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
@@ -214,6 +232,18 @@ class TlalneProject(BaseModel):
     subtitleCues: list[SubtitleCue] = Field(default_factory=list)
     subtitleStyle: SubtitleStyle = Field(default_factory=SubtitleStyle)
     audioMaster: AudioMasterSettings = Field(default_factory=AudioMasterSettings)
+    overlays: list[GraphicOverlay] = Field(default_factory=list)
+
+
+class InteropExportRequest(BaseModel):
+    project: TlalneProject
+    format: Literal["otio", "xml", "edl"] = "otio"
+
+
+class InteropImportRequest(BaseModel):
+    format: Literal["otio", "xml"] = "otio"
+    content: str
+    projectName: Optional[str] = None
 
 
 class ImportPathRequest(BaseModel):

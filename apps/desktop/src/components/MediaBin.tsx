@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useEditorStore } from '../store/editorStore';
 import { resolveWorkerUrl, uploadMediaToWorker, type WorkerHealth } from '../services/workerClient';
-import type { MediaAsset } from '../types/project';
+import { GRAPHIC_TEMPLATES, type MediaAsset } from '../types/project';
 
 interface MediaBinProps {
   health: WorkerHealth | null;
@@ -52,9 +52,13 @@ async function readLocalFallbackAsset(file: File): Promise<MediaAsset> {
 }
 
 export function MediaBin({ health }: MediaBinProps) {
+  const [subTab, setSubTab] = useState<'media' | 'templates'>('media');
   const assets = useEditorStore((s) => s.project.assets);
+  const overlays = useEditorStore((s) => s.project.overlays ?? []);
   const importAsset = useEditorStore((s) => s.importAsset);
   const addClipToTrack = useEditorStore((s) => s.addClipToTrack);
+  const addOverlayFromTemplate = useEditorStore((s) => s.addOverlayFromTemplate);
+  const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
   const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
   const [isDragOver, setIsDragOver] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -84,103 +88,153 @@ export function MediaBin({ health }: MediaBinProps) {
 
   return (
     <aside className="tl-panel">
-      <div className="tl-panel-header">
-        <span className="dk-tab">
-          <img src="/brand/icons/descriptivo.png" alt="" className="dk-pixel-icon" width={14} height={14} />
+      <div className="tl-tabs-row" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'media'}
+          className={`tl-tab-btn ${subTab === 'media' ? 'active' : ''}`}
+          onClick={() => setSubTab('media')}
+        >
           Medios
-        </span>
-        <button className="dk-btn-ghost" type="button" onClick={() => inputRef.current?.click()} disabled={importing}>
-          {importing ? 'Importando...' : '+ Importar'}
         </button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept="video/*,audio/*,image/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            void handleFiles(e.target.files);
-            e.target.value = '';
-          }}
-        />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'templates'}
+          className={`tl-tab-btn ${subTab === 'templates' ? 'active' : ''}`}
+          onClick={() => setSubTab('templates')}
+        >
+          Plantillas
+        </button>
       </div>
 
       <div className="tl-panel-body dk-scrollbar">
-        <div
-          className={`tl-dropzone ${isDragOver ? 'dragover' : ''}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => inputRef.current?.click()}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click();
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragOver(true);
-          }}
-          onDragLeave={() => setIsDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragOver(false);
-            void handleFiles(e.dataTransfer.files);
-          }}
-        >
-          Arrastra video, audio o imagen aquí
-          <div style={{ fontSize: 11, color: 'var(--gris)', marginTop: 2 }}>
-            {health ? 'Ingesta FFmpeg + miniaturas + waveform' : 'Modo preview local del navegador'}
-          </div>
-        </div>
-
-        {assets.length === 0 ? (
-          <div className="tl-empty-mmerf">
-            <img src="/brand/characters/mmerf.png" alt="Mmerf" className="dk-pixel-icon" />
-            <div className="dk-dialog dk-dialog--mmerf" style={{ flex: 1 }}>
-              <span className="dk-tab dk-tab--rosa">Mmerf</span>
-              <p style={{ margin: 0, fontSize: 12, color: 'var(--texto-suave)' }}>
-                El baúl está vacío. Importa un clip para empezar a cortar, mover el audio o preparar subtítulos.
-              </p>
+        {subTab === 'media' ? (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+              <button className="dk-btn-ghost" type="button" onClick={() => inputRef.current?.click()} disabled={importing}>
+                {importing ? 'Importando...' : '+ Importar medios'}
+              </button>
+              <input
+                ref={inputRef}
+                type="file"
+                accept="video/*,audio/*,image/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  void handleFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
             </div>
-          </div>
+
+            <div
+              className={`tl-dropzone ${isDragOver ? 'dragover' : ''}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => inputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click();
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                void handleFiles(e.dataTransfer.files);
+              }}
+            >
+              Arrastra video, audio o imagen aquí
+              <div style={{ fontSize: 11, color: 'var(--gris)', marginTop: 2 }}>
+                {health ? 'Ingesta FFmpeg + miniaturas + waveform' : 'Modo preview local del navegador'}
+              </div>
+            </div>
+
+            {assets.length === 0 ? (
+              <div className="tl-empty-mmerf">
+                <img src="/brand/characters/mmerf.png" alt="Mmerf" className="dk-pixel-icon" />
+                <div className="dk-dialog dk-dialog--mmerf" style={{ flex: 1 }}>
+                  <span className="dk-tab dk-tab--rosa">Mmerf</span>
+                  <p style={{ margin: 0, fontSize: 12, color: 'var(--texto-suave)' }}>
+                    El baúl está vacío. Importa un clip o prueba las plantillas <strong>Códice Pixel</strong>.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="tl-asset-list">
+                {assets.map((asset) => {
+                  const thumb = resolveWorkerUrl(asset.thumbnailUrl);
+                  return (
+                    <div key={asset.id} className="tl-asset-item">
+                      {thumb ? (
+                        <img src={thumb} alt={asset.name} className="tl-asset-thumb" />
+                      ) : (
+                        <div className="tl-asset-thumb">
+                          <img
+                            src={asset.kind === 'audio' ? '/brand/icons/sonido.png' : '/brand/icons/programacion.png'}
+                            alt=""
+                            className="dk-pixel-icon"
+                            width={20}
+                            height={20}
+                          />
+                        </div>
+                      )}
+                      <div className="tl-asset-meta">
+                        <div className="tl-asset-name" title={asset.name}>
+                          {asset.name}
+                        </div>
+                        <div className="tl-asset-sub">
+                          {asset.durationSec.toFixed(1)}s
+                          {asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ''}
+                          {asset.hasAudio && asset.hasVideo ? ' · V+A' : ''}
+                        </div>
+                      </div>
+                      <button type="button" className="dk-btn-ghost" title="Añadir al timeline" onClick={() => addClipToTrack(asset.id)}>
+                        + TL
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         ) : (
-          <div className="tl-asset-list">
-            {assets.map((asset) => {
-              const thumb = resolveWorkerUrl(asset.thumbnailUrl);
-              return (
-                <div key={asset.id} className="tl-asset-item">
-                  {thumb ? (
-                    <img src={thumb} alt={asset.name} className="tl-asset-thumb" />
-                  ) : (
-                    <div className="tl-asset-thumb">
-                      <img
-                        src={asset.kind === 'audio' ? '/brand/icons/sonido.png' : '/brand/icons/programacion.png'}
-                        alt=""
-                        className="dk-pixel-icon"
-                        width={20}
-                        height={20}
-                      />
-                    </div>
-                  )}
-                  <div className="tl-asset-meta">
-                    <div className="tl-asset-name" title={asset.name}>
-                      {asset.name}
-                    </div>
-                    <div className="tl-asset-sub">
-                      {asset.durationSec.toFixed(1)}s
-                      {asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ''}
-                      {asset.hasAudio && asset.hasVideo ? ' · V+A' : ''}
-                    </div>
-                  </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 11, color: 'var(--gris)' }}>
+              Plantillas reutilizables <strong>Códice Pixel</strong> (se renderizan con muesca oficial y sprites Griseam).
+            </div>
+            {GRAPHIC_TEMPLATES.map((tpl) => (
+              <div key={tpl.kind} className="tl-template-card" style={{ borderLeftColor: tpl.defaultAccent }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 13 }}>{tpl.label}</div>
+                  <div style={{ fontSize: 11, color: 'var(--gris)' }}>{tpl.description}</div>
+                </div>
+                <button type="button" className="dk-btn-ghost" onClick={() => addOverlayFromTemplate(tpl.kind)}>
+                  + Poner
+                </button>
+              </div>
+            ))}
+
+            {overlays.length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <div className="tl-section-title">En el timeline ({overlays.length})</div>
+                {overlays.map((ov) => (
                   <button
+                    key={ov.id}
                     type="button"
                     className="dk-btn-ghost"
-                    title="Añadir al timeline"
-                    onClick={() => addClipToTrack(asset.id)}
+                    style={{ width: '100%', textAlign: 'left', marginBottom: 4, borderLeft: `3px solid ${ov.accentColor}` }}
+                    onClick={() => setSelectedOverlayId(ov.id)}
                   >
-                    + TL
+                    {ov.title} · {ov.startSec.toFixed(1)}s
                   </button>
-                </div>
-              );
-            })}
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

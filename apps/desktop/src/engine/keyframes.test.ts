@@ -90,6 +90,6 @@ describe('keyframes & Bézier engine', () => {
     expect(parsed).not.toBeNull();
     expect(parsed!.size).toBe(2);
     expect(parsed!.data.length).toBe(24);
-    expect(createEmptyProject('x').schemaVersion).toBe('1.2.0');
+    expect(createEmptyProject('x').schemaVersion).toBe('1.3.0');
   });
 });

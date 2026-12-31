@@ -9,6 +9,7 @@ import {
   DEFAULT_SUBTITLE_STYLE,
   DEFAULT_TRANSFORM,
   DEFAULT_TRANSITION,
+  GRAPHIC_TEMPLATES,
   type AnimationPresetId,
   type AudioMasterSettings,
   type ClipAudio,
@@ -19,6 +20,8 @@ import {
   type ClipTransition,
   type EasingType,
   type EditorTool,
+  type GraphicOverlay,
+  type GraphicOverlayKind,
   type Keyframe,
   type KeyframeableProp,
   type MediaAsset,
@@ -120,7 +123,7 @@ export function createInitialTracks(): Track[] {
 
 export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject {
   return {
-    schemaVersion: '1.2.0',
+    schemaVersion: '1.3.0',
     id: makeId('proj'),
     name,
     settings: { width: 1920, height: 1080, fps: 30, sampleRate: 48000 },
@@ -130,6 +133,7 @@ export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject
     subtitleCues: [],
     subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
     audioMaster: { ...DEFAULT_AUDIO_MASTER },
+    overlays: [],
   };
 }
 
@@ -146,6 +150,7 @@ function cloneProject(project: TlalneProject): TlalneProject {
       ...s,
       words: s.words ? s.words.map((w) => ({ ...w })) : [],
     })),
+    overlays: (project.overlays ?? []).map((o) => ({ ...o })),
   };
 }
 
@@ -160,6 +165,7 @@ interface EditorState {
   past: TlalneProject[];
   future: TlalneProject[];
   selectedClipId: string | null;
+  selectedOverlayId: string | null;
   playheadSec: number;
   isPlaying: boolean;
   playbackRate: number;
@@ -178,6 +184,7 @@ interface EditorState {
   redo: () => void;
 
   setSelectedClipId: (clipId: string | null) => void;
+  setSelectedOverlayId: (overlayId: string | null) => void;
   setPlayheadSec: (sec: number) => void;
   setIsPlaying: (playing: boolean) => void;
   setPlaybackRate: (rate: number) => void;
@@ -233,6 +240,11 @@ interface EditorState {
   addSubtitleCue: (cue: Omit<SubtitleCue, 'id'>) => void;
   updateSubtitleCue: (cueId: string, patch: Partial<Omit<SubtitleCue, 'id'>>) => void;
   deleteSubtitleCue: (cueId: string) => void;
+
+  // Graphic Overlays / Plantillas Códice Pixel (Phase 6)
+  addOverlayFromTemplate: (kind: GraphicOverlayKind, startSec?: number) => void;
+  updateOverlay: (overlayId: string, patch: Partial<Omit<GraphicOverlay, 'id'>>) => void;
+  deleteOverlay: (overlayId: string) => void;
 }
 
 function pushHistory(state: EditorState, nextProject: TlalneProject) {
@@ -268,6 +280,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   past: [],
   future: [],
   selectedClipId: null,
+  selectedOverlayId: null,
   playheadSec: 0,
   isPlaying: false,
   playbackRate: 1,
@@ -303,12 +316,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, ...(project.subtitleStyle ?? {}) },
       audioMaster: { ...DEFAULT_AUDIO_MASTER, ...(project.audioMaster ?? {}) },
       clips: project.clips.map(cloneClip),
+      overlays: (project.overlays ?? []).map((o) => ({ ...o })),
     };
     set({
       project: hydrated,
       past: [],
       future: [],
       selectedClipId: null,
+      selectedOverlayId: null,
       playheadSec: 0,
       isPlaying: false,
       statusMessage: `Proyecto cargado: ${project.name}`,
@@ -345,7 +360,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
-  setSelectedClipId: (selectedClipId) => set({ selectedClipId }),
+  setSelectedClipId: (selectedClipId) => set({ selectedClipId, selectedOverlayId: selectedClipId ? null : get().selectedOverlayId }),
+  setSelectedOverlayId: (selectedOverlayId) => set({ selectedOverlayId, selectedClipId: selectedOverlayId ? null : get().selectedClipId }),
   setPlayheadSec: (sec) => set({ playheadSec: roundSec(sec) }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   setPlaybackRate: (playbackRate) => set({ playbackRate }),
@@ -997,5 +1013,50 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ...state.project,
         subtitleCues: state.project.subtitleCues.filter((s) => s.id !== cueId),
       }),
+    })),
+
+  addOverlayFromTemplate: (kind, startSec) =>
+    set((state) => {
+      const tpl = GRAPHIC_TEMPLATES.find((t) => t.kind === kind) ?? GRAPHIC_TEMPLATES[0];
+      const ov: GraphicOverlay = {
+        id: makeId('ov'),
+        kind: tpl.kind,
+        title: tpl.defaultTitle,
+        subtitle: tpl.defaultSubtitle,
+        character: tpl.defaultCharacter,
+        accentColor: tpl.defaultAccent,
+        startSec: roundSec(startSec ?? state.playheadSec),
+        durationSec: tpl.defaultDurationSec,
+        x: 0,
+        y: 0,
+        scale: 1,
+      };
+      return {
+        ...pushHistory(state, {
+          ...state.project,
+          overlays: [...(state.project.overlays ?? []), ov],
+        }),
+        selectedOverlayId: ov.id,
+        selectedClipId: null,
+        statusMessage: `Plantilla añadida: ${tpl.label}`,
+      };
+    }),
+
+  updateOverlay: (overlayId, patch) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        overlays: (state.project.overlays ?? []).map((o) => (o.id === overlayId ? { ...o, ...patch } : o)),
+      }),
+    })),
+
+  deleteOverlay: (overlayId) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        overlays: (state.project.overlays ?? []).filter((o) => o.id !== overlayId),
+      }),
+      selectedOverlayId: state.selectedOverlayId === overlayId ? null : state.selectedOverlayId,
+      statusMessage: 'Plantilla gráfica eliminada',
     })),
 }));

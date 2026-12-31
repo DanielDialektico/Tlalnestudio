@@ -1,0 +1,478 @@
+from __future__ import annotations
+
+import json
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
+from xml.dom import minidom
+
+from .models import MediaAsset, ProjectSettings, TimelineClip, TlalneProject, Track
+
+
+def _rational_time(seconds: float, rate: float) -> dict:
+    return {
+        "OTIO_SCHEMA": "RationalTime.1",
+        "rate": float(rate),
+        "value": round(seconds * rate, 3),
+    }
+
+
+def _time_range(start_sec: float, duration_sec: float, rate: float) -> dict:
+    return {
+        "OTIO_SCHEMA": "TimeRange.1",
+        "duration": _rational_time(max(0.0, duration_sec), rate),
+        "start_time": _rational_time(max(0.0, start_sec), rate),
+    }
+
+
+def _path_to_file_url(source_path: str) -> str:
+    norm = source_path.replace("\\", "/")
+    if norm.startswith("file://"):
+        return norm
+    if len(norm) >= 2 and norm[1] == ":":
+        return "file:///" + quote(norm, safe="/:")
+    return "file://" + quote(norm, safe="/")
+
+
+def _file_url_to_path(url: str) -> str:
+    if not url:
+        return ""
+    if not url.startswith("file://"):
+        return url
+    parsed = urlparse(url)
+    p = unquote(parsed.path)
+    # Windows file:///C:/...
+    if len(p) >= 3 and p[0] == "/" and p[2] == ":":
+        p = p[1:]
+    return p
+
+
+def _format_edl_tc(seconds: float, fps: float) -> str:
+    rate = max(1, int(round(fps)))
+    total_frames = max(0, int(round(seconds * rate)))
+    ff = total_frames % rate
+    total_sec = total_frames // rate
+    ss = total_sec % 60
+    mm = (total_sec // 60) % 60
+    hh = total_sec // 3600
+    return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+
+# --- 1. OpenTimelineIO (.otio) ---
+
+def export_otio(project: TlalneProject) -> str:
+    fps = float(project.settings.fps or 30.0)
+    asset_map = {a.id: a for a in project.assets}
+    otio_tracks: list[dict] = []
+
+    for track in project.tracks:
+        if track.kind not in ("video", "audio"):
+            continue
+        kind_label = "Video" if track.kind == "video" else "Audio"
+        clips = sorted(
+            [c for c in project.clips if c.trackId == track.id],
+            key=lambda c: c.startSec,
+        )
+        children: list[dict] = []
+        cursor = 0.0
+        for clip in clips:
+            if clip.startSec > cursor + 0.002:
+                children.append(
+                    {
+                        "OTIO_SCHEMA": "Gap.1",
+                        "name": "",
+                        "source_range": _time_range(0.0, clip.startSec - cursor, fps),
+                        "effects": [],
+                        "markers": [],
+                        "metadata": {},
+                    }
+                )
+            asset = asset_map.get(clip.assetId)
+            ref_url = _path_to_file_url(asset.sourcePath) if asset else ""
+            available_dur = asset.durationSec if asset and asset.durationSec > 0 else clip.sourceOutSec
+            children.append(
+                {
+                    "OTIO_SCHEMA": "Clip.2",
+                    "name": clip.name,
+                    "source_range": _time_range(clip.sourceInSec, clip.durationSec, fps),
+                    "media_reference": {
+                        "OTIO_SCHEMA": "ExternalReference.1",
+                        "name": asset.name if asset else clip.name,
+                        "target_url": ref_url,
+                        "available_range": _time_range(0.0, available_dur, fps),
+                        "metadata": {
+                            "tlalnestudio": {
+                                "assetId": clip.assetId,
+                                "kind": clip.kind,
+                                "width": asset.width if asset else None,
+                                "height": asset.height if asset else None,
+                            }
+                        },
+                    },
+                    "effects": [],
+                    "markers": [],
+                    "metadata": {
+                        "tlalnestudio": {
+                            "clipId": clip.id,
+                            "speed": clip.speed,
+                            "reversed": clip.reversed,
+                        }
+                    },
+                }
+            )
+            cursor = max(cursor, clip.startSec + clip.durationSec)
+
+        otio_tracks.append(
+            {
+                "OTIO_SCHEMA": "Track.1",
+                "name": track.name,
+                "kind": kind_label,
+                "source_range": None,
+                "children": children,
+                "effects": [],
+                "markers": [],
+                "metadata": {"tlalnestudio": {"trackId": track.id, "order": track.order}},
+            }
+        )
+
+    doc = {
+        "OTIO_SCHEMA": "Timeline.1",
+        "name": project.name,
+        "global_start_time": _rational_time(0.0, fps),
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1",
+            "name": "tracks",
+            "source_range": None,
+            "children": otio_tracks,
+            "effects": [],
+            "markers": [],
+            "metadata": {},
+        },
+        "metadata": {
+            "tlalnestudio": {
+                "schemaVersion": project.schemaVersion,
+                "width": project.settings.width,
+                "height": project.settings.height,
+                "fps": fps,
+                "sampleRate": project.settings.sampleRate,
+            }
+        },
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False)
+
+
+def _rt_to_sec(rt: dict | None, fallback_rate: float) -> float:
+    if not rt:
+        return 0.0
+    rate = float(rt.get("rate") or fallback_rate or 30.0)
+    val = float(rt.get("value") or 0.0)
+    return round(val / rate, 3) if rate > 0 else 0.0
+
+
+def import_otio(otio_text: str, fallback_name: str = "Proyecto OTIO") -> TlalneProject:
+    data = json.loads(otio_text)
+    meta = (data.get("metadata") or {}).get("tlalnestudio") or {}
+    fps = float(meta.get("fps") or (data.get("global_start_time") or {}).get("rate") or 30.0)
+    width = int(meta.get("width") or 1920)
+    height = int(meta.get("height") or 1080)
+    sample_rate = int(meta.get("sampleRate") or 48000)
+
+    tracks: list[Track] = []
+    clips: list[TimelineClip] = []
+    assets_by_path: dict[str, MediaAsset] = {}
+
+    otio_tracks = ((data.get("tracks") or {}).get("children")) or []
+    v_order = 0
+    a_order = 0
+
+    for t in otio_tracks:
+        if t.get("OTIO_SCHEMA", "").startswith("Track"):
+            kind_str = str(t.get("kind", "Video")).lower()
+            is_audio = kind_str == "audio"
+            if is_audio:
+                a_order += 1
+                order = a_order
+                tid = f"a{a_order}"
+                t_kind = "audio"
+            else:
+                v_order += 1
+                order = v_order
+                tid = f"v{v_order}"
+                t_kind = "video"
+
+            tracks.append(
+                Track(
+                    id=tid,
+                    name=str(t.get("name") or tid.upper()),
+                    kind=t_kind,  # type: ignore[arg-type]
+                    order=order,
+                )
+            )
+
+            cursor = 0.0
+            for item in t.get("children") or []:
+                schema = str(item.get("OTIO_SCHEMA", ""))
+                sr = item.get("source_range") or {}
+                dur = _rt_to_sec(sr.get("duration"), fps)
+                if schema.startswith("Gap"):
+                    cursor += max(0.0, dur)
+                    continue
+                if not schema.startswith("Clip"):
+                    continue
+                if dur <= 0.01:
+                    continue
+
+                src_in = _rt_to_sec(sr.get("start_time"), fps)
+                ref = item.get("media_reference") or {}
+                raw_url = str(ref.get("target_url") or "")
+                source_path = _file_url_to_path(raw_url) or str(item.get("name") or "clip.mp4")
+
+                if source_path not in assets_by_path:
+                    avail = (ref.get("available_range") or {}).get("duration")
+                    avail_dur = max(_rt_to_sec(avail, fps), src_in + dur)
+                    asset_id = f"imp_{uuid.uuid4().hex[:8]}"
+                    assets_by_path[source_path] = MediaAsset(
+                        id=asset_id,
+                        name=str(ref.get("name") or Path(source_path).name or item.get("name") or "media"),
+                        kind="audio" if is_audio else "video",
+                        sourcePath=source_path,
+                        durationSec=round(avail_dur, 3),
+                        width=None if is_audio else width,
+                        height=None if is_audio else height,
+                        fps=None if is_audio else fps,
+                        hasVideo=not is_audio,
+                        hasAudio=is_audio,
+                    )
+                asset = assets_by_path[source_path]
+                clip_meta = ((item.get("metadata") or {}).get("tlalnestudio")) or {}
+                clips.append(
+                    TimelineClip(
+                        id=f"clip_{uuid.uuid4().hex[:8]}",
+                        assetId=asset.id,
+                        trackId=tid,
+                        kind="audio" if is_audio else "video",
+                        name=str(item.get("name") or asset.name),
+                        startSec=round(cursor, 3),
+                        durationSec=round(dur, 3),
+                        sourceInSec=round(src_in, 3),
+                        sourceOutSec=round(src_in + dur, 3),
+                        speed=float(clip_meta.get("speed") or 1.0),
+                        reversed=bool(clip_meta.get("reversed") or False),
+                    )
+                )
+                cursor += dur
+
+    # Añadir pista de subtítulos S1 si no existe
+    tracks.append(Track(id="s1", name="S1", kind="subtitle", order=1))
+    tracks.sort(key=lambda tr: (0 if tr.kind == "video" else 1 if tr.kind == "subtitle" else 2, -tr.order if tr.kind == "video" else tr.order))
+
+    return TlalneProject(
+        schemaVersion="1.3.0",
+        id=f"proj_{uuid.uuid4().hex[:8]}",
+        name=str(data.get("name") or fallback_name),
+        settings=ProjectSettings(width=width, height=height, fps=fps, sampleRate=sample_rate),
+        assets=list(assets_by_path.values()),
+        tracks=tracks,
+        clips=clips,
+    )
+
+
+# --- 2. Adobe Premiere Pro / Final Cut Pro 7 XML (<xmeml version="4">) ---
+
+def _pretty_xml(elem: ET.Element) -> str:
+    raw = ET.tostring(elem, encoding="utf-8")
+    reparsed = minidom.parseString(raw)
+    return reparsed.toprettyxml(indent="  ", encoding="utf-8").decode("utf-8")
+
+
+def export_fcp7_xml(project: TlalneProject) -> str:
+    fps = int(round(project.settings.fps or 30))
+    asset_map = {a.id: a for a in project.assets}
+    total_sec = max((c.startSec + c.durationSec for c in project.clips), default=1.0)
+    total_frames = int(round(total_sec * fps))
+
+    xmeml = ET.Element("xmeml", {"version": "4"})
+    seq = ET.SubElement(xmeml, "sequence", {"id": project.id})
+    ET.SubElement(seq, "name").text = project.name
+    ET.SubElement(seq, "duration").text = str(total_frames)
+    rate_el = ET.SubElement(seq, "rate")
+    ET.SubElement(rate_el, "timebase").text = str(fps)
+    ET.SubElement(rate_el, "ntsc").text = "FALSE"
+
+    media_el = ET.SubElement(seq, "media")
+    video_el = ET.SubElement(media_el, "video")
+    fmt_el = ET.SubElement(video_el, "format")
+    sc_el = ET.SubElement(fmt_el, "samplecharacteristics")
+    ET.SubElement(sc_el, "width").text = str(project.settings.width)
+    ET.SubElement(sc_el, "height").text = str(project.settings.height)
+    sc_rate = ET.SubElement(sc_el, "rate")
+    ET.SubElement(sc_rate, "timebase").text = str(fps)
+    ET.SubElement(sc_rate, "ntsc").text = "FALSE"
+
+    audio_el = ET.SubElement(media_el, "audio")
+    defined_files: set[str] = set()
+
+    for track in project.tracks:
+        if track.kind not in ("video", "audio"):
+            continue
+        parent = video_el if track.kind == "video" else audio_el
+        tr_el = ET.SubElement(parent, "track")
+        clips = sorted([c for c in project.clips if c.trackId == track.id], key=lambda c: c.startSec)
+        for clip in clips:
+            asset = asset_map.get(clip.assetId)
+            ci = ET.SubElement(tr_el, "clipitem", {"id": clip.id})
+            ET.SubElement(ci, "name").text = clip.name
+            dur_f = max(1, int(round(clip.durationSec * fps)))
+            start_f = int(round(clip.startSec * fps))
+            end_f = start_f + dur_f
+            in_f = int(round(clip.sourceInSec * fps))
+            out_f = int(round(clip.sourceOutSec * fps))
+
+            ET.SubElement(ci, "duration").text = str(dur_f)
+            c_rate = ET.SubElement(ci, "rate")
+            ET.SubElement(c_rate, "timebase").text = str(fps)
+            ET.SubElement(c_rate, "ntsc").text = "FALSE"
+            ET.SubElement(ci, "start").text = str(start_f)
+            ET.SubElement(ci, "end").text = str(end_f)
+            ET.SubElement(ci, "in").text = str(in_f)
+            ET.SubElement(ci, "out").text = str(out_f)
+
+            file_id = f"file_{clip.assetId}"
+            if file_id in defined_files:
+                ET.SubElement(ci, "file", {"id": file_id})
+            else:
+                defined_files.add(file_id)
+                f_el = ET.SubElement(ci, "file", {"id": file_id})
+                ET.SubElement(f_el, "name").text = asset.name if asset else clip.name
+                ET.SubElement(f_el, "pathurl").text = _path_to_file_url(asset.sourcePath) if asset else ""
+                f_dur = int(round((asset.durationSec if asset else clip.sourceOutSec) * fps))
+                ET.SubElement(f_el, "duration").text = str(max(1, f_dur))
+                f_rate = ET.SubElement(f_el, "rate")
+                ET.SubElement(f_rate, "timebase").text = str(fps)
+                ET.SubElement(f_rate, "ntsc").text = "FALSE"
+
+    return _pretty_xml(xmeml)
+
+
+def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML") -> TlalneProject:
+    root = ET.fromstring(xml_text)
+    seq = root.find(".//sequence")
+    if seq is None:
+        raise ValueError("El XML no contiene un nodo <sequence> válido (FCP7 / Premiere Pro XML).")
+
+    seq_name = seq.findtext("name") or fallback_name
+    fps = float(seq.findtext("./rate/timebase") or 30.0)
+    width = int(seq.findtext(".//media/video/format/samplecharacteristics/width") or 1920)
+    height = int(seq.findtext(".//media/video/format/samplecharacteristics/height") or 1080)
+
+    files_meta: dict[str, tuple[str, str, float]] = {}
+    for f_el in seq.findall(".//file"):
+        fid = f_el.attrib.get("id")
+        if not fid:
+            continue
+        purl = f_el.findtext("pathurl")
+        fname = f_el.findtext("name")
+        fdur = f_el.findtext("duration")
+        if purl or fname:
+            dur_sec = (float(fdur) / fps) if fdur else 0.0
+            files_meta[fid] = (fname or Path(_file_url_to_path(purl or "")).name or fid, _file_url_to_path(purl or ""), dur_sec)
+
+    tracks: list[Track] = []
+    clips: list[TimelineClip] = []
+    assets_by_fid: dict[str, MediaAsset] = {}
+
+    for media_kind, order_base in (("video", 1), ("audio", 1)):
+        media_node = seq.find(f"./media/{media_kind}")
+        if media_node is None:
+            continue
+        idx = 0
+        for tr_el in media_node.findall("./track"):
+            idx += 1
+            tid = f"{'v' if media_kind == 'video' else 'a'}{idx}"
+            tracks.append(Track(id=tid, name=tid.upper(), kind=media_kind, order=order_base + idx - 1))  # type: ignore[arg-type]
+
+            for ci in tr_el.findall("./clipitem"):
+                c_name = ci.findtext("name") or "clip"
+                c_fps = float(ci.findtext("./rate/timebase") or fps)
+                start_f = float(ci.findtext("start") or 0.0)
+                end_f = float(ci.findtext("end") or 0.0)
+                in_f = float(ci.findtext("in") or 0.0)
+                out_f = float(ci.findtext("out") or 0.0)
+                dur_f = max(1.0, (end_f - start_f) if end_f > start_f else float(ci.findtext("duration") or c_fps))
+
+                f_ref = ci.find("./file")
+                fid = f_ref.attrib.get("id") if f_ref is not None else f"auto_{c_name}"
+                if fid not in assets_by_fid:
+                    fname, fpath, fdur = files_meta.get(fid, (c_name, c_name, (out_f or dur_f) / c_fps))
+                    assets_by_fid[fid] = MediaAsset(
+                        id=f"xml_{uuid.uuid4().hex[:8]}",
+                        name=fname,
+                        kind="audio" if media_kind == "audio" else "video",
+                        sourcePath=fpath,
+                        durationSec=round(max(fdur, (in_f + dur_f) / c_fps), 3),
+                        width=None if media_kind == "audio" else width,
+                        height=None if media_kind == "audio" else height,
+                        fps=None if media_kind == "audio" else c_fps,
+                        hasVideo=media_kind == "video",
+                        hasAudio=media_kind == "audio",
+                    )
+                asset = assets_by_fid[fid]
+                clips.append(
+                    TimelineClip(
+                        id=f"clip_{uuid.uuid4().hex[:8]}",
+                        assetId=asset.id,
+                        trackId=tid,
+                        kind="audio" if media_kind == "audio" else "video",
+                        name=c_name,
+                        startSec=round(start_f / c_fps, 3),
+                        durationSec=round(dur_f / c_fps, 3),
+                        sourceInSec=round(in_f / c_fps, 3),
+                        sourceOutSec=round((out_f if out_f > in_f else in_f + dur_f) / c_fps, 3),
+                    )
+                )
+
+    tracks.append(Track(id="s1", name="S1", kind="subtitle", order=1))
+    tracks.sort(key=lambda tr: (0 if tr.kind == "video" else 1 if tr.kind == "subtitle" else 2, -tr.order if tr.kind == "video" else tr.order))
+
+    return TlalneProject(
+        schemaVersion="1.3.0",
+        id=f"proj_{uuid.uuid4().hex[:8]}",
+        name=seq_name,
+        settings=ProjectSettings(width=width, height=height, fps=fps, sampleRate=48000),
+        assets=list(assets_by_fid.values()),
+        tracks=tracks,
+        clips=clips,
+    )
+
+
+# --- 3. CMX 3600 EDL (.edl) ---
+
+def export_edl(project: TlalneProject) -> str:
+    fps = float(project.settings.fps or 30.0)
+    asset_map = {a.id: a for a in project.assets}
+    track_map = {t.id: t for t in project.tracks}
+    lines = [
+        f"TITLE: {project.name}",
+        "FCM: NON-DROP FRAME",
+        "",
+    ]
+
+    ordered = sorted(
+        [c for c in project.clips if track_map.get(c.trackId) and track_map[c.trackId].kind in ("video", "audio")],
+        key=lambda c: (c.startSec, 0 if c.kind != "audio" else 1),
+    )
+
+    for idx, clip in enumerate(ordered, start=1):
+        tr_code = "AA/V" if clip.linkedClipId else ("A" if clip.kind == "audio" else "V")
+        reel = "AX"
+        src_in = _format_edl_tc(clip.sourceInSec, fps)
+        src_out = _format_edl_tc(clip.sourceOutSec, fps)
+        rec_in = _format_edl_tc(clip.startSec, fps)
+        rec_out = _format_edl_tc(clip.startSec + clip.durationSec, fps)
+        asset = asset_map.get(clip.assetId)
+        lines.append(f"{idx:03d}  {reel:<8} {tr_code:<5} C        {src_in} {src_out} {rec_in} {rec_out}")
+        lines.append(f"* FROM CLIP NAME: {asset.name if asset else clip.name}")
+        lines.append("")
+
+    return "\n".join(lines)

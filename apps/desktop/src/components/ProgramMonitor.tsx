@@ -380,6 +380,9 @@ export function ProgramMonitor() {
   });
 
   const maxVignette = activeVideoClips.reduce((m, c) => Math.max(m, c.effects?.vignette ?? 0), 0);
+  const activeOverlays = (project.overlays ?? []).filter(
+    (o) => playheadSec >= o.startSec && playheadSec <= o.startSec + o.durationSec
+  );
   const activeSubtitle = project.subtitleCues.find((s) => playheadSec >= s.startSec && playheadSec <= s.endSec);
   const subStyle = project.subtitleStyle;
   const aspectRatio = `${project.settings.width} / ${project.settings.height}`;
@@ -488,6 +491,42 @@ export function ProgramMonitor() {
               <span style={{ fontFamily: 'var(--font-pixel)', fontSize: 13 }}>Sin imagen en este fotograma</span>
             </div>
           )}
+
+          {activeOverlays.map((ov) => {
+            const charFile =
+              ov.character === 'mmerf'
+                ? 'mmerf.png'
+                : ov.character === 'dialektico'
+                ? 'dialektico_1.png'
+                : ov.character === 'aelacor'
+                ? 'aelacor_1.png'
+                : ov.character === 'kagnadi'
+                ? 'kagnadi_1.png'
+                : null;
+            return (
+              <div
+                key={ov.id}
+                className={`tl-overlay-preview tl-overlay-preview--${ov.kind}`}
+                style={{
+                  borderLeftColor: ov.accentColor,
+                  borderBottomColor: ov.accentColor,
+                  transform: `translate(${ov.x * 0.4}px, ${ov.y * 0.4}px) scale(${ov.scale})`,
+                }}
+              >
+                {charFile && (
+                  <img
+                    src={`/brand/characters/${charFile}`}
+                    alt={ov.character}
+                    className="dk-pixel-icon tl-overlay-char"
+                  />
+                )}
+                <div>
+                  <div className="tl-overlay-title">{ov.title}</div>
+                  {ov.subtitle && <div className="tl-overlay-sub">{ov.subtitle}</div>}
+                </div>
+              </div>
+            );
+          })}
 
           {activeSubtitle && (
             <div

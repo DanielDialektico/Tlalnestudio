@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from . import __version__
+from .interop import export_edl, export_fcp7_xml, export_otio, import_fcp7_xml, import_otio
 from .luts import get_lut_path, list_luts, save_custom_lut
 from .matting import (
     get_available_matting_provider,
@@ -32,6 +33,8 @@ from .media import (
 from .models import (
     ExportRequest,
     ImportPathRequest,
+    InteropExportRequest,
+    InteropImportRequest,
     MattingPreviewFrameRequest,
     MattingRequest,
     SilenceDetectRequest,
@@ -389,3 +392,55 @@ def download_lut(lut_id: str):
     if not path:
         raise HTTPException(status_code=404, detail="LUT .cube no encontrada")
     return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
+
+
+# --- FASE 6: Interoperabilidad OpenTimelineIO / Premiere Pro XML / CMX 3600 EDL ---
+
+@app.post("/api/interop/export")
+def interop_export(req: InteropExportRequest):
+    if req.format == "otio":
+        content = export_otio(req.project)
+        ext = "otio"
+        media_type = "application/json; charset=utf-8"
+    elif req.format == "xml":
+        content = export_fcp7_xml(req.project)
+        ext = "xml"
+        media_type = "application/xml; charset=utf-8"
+    else:
+        content = export_edl(req.project)
+        ext = "edl"
+        media_type = "text/plain; charset=utf-8"
+
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in req.project.name).strip("_") or "tlalnestudio"
+    return PlainTextResponse(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{safe}.{ext}"'},
+    )
+
+
+@app.post("/api/interop/import")
+def interop_import(req: InteropImportRequest):
+    try:
+        if req.format == "xml":
+            project = import_fcp7_xml(req.content, fallback_name=req.projectName or "Secuencia Premiere")
+        else:
+            project = import_otio(req.content, fallback_name=req.projectName or "Proyecto OTIO")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return project.model_dump()
+
+
+@app.post("/api/interop/import-file")
+async def interop_import_file(file: UploadFile = File(...)):
+    name = file.filename or "proyecto.otio"
+    text = (await file.read()).decode("utf-8", errors="ignore")
+    stem = Path(name).stem
+    try:
+        if name.lower().endswith(".xml") or "<xmeml" in text:
+            project = import_fcp7_xml(text, fallback_name=stem)
+        else:
+            project = import_otio(text, fallback_name=stem)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return project.model_dump()

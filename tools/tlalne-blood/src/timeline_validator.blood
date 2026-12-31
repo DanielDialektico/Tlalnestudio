@@ -1,0 +1,86 @@
+namespace tlalne_blood
+
+// Laboratorio experimental Fase 6 de Tlalnestudio:
+// Validación determinista de invariantes de timeline y generación de cabecera EDL
+// usando efectos tipados (needs / fails) de Blood.
+
+@derive(Copy, Show)
+struct ClipSpan {
+    track_index: u32
+    start_ms: u64
+    duration_ms: u64
+    source_in_ms: u64
+    source_out_ms: u64
+}
+
+@derive(Copy, Show)
+struct TimelineStats {
+    clip_count: u64
+    total_duration_ms: u64
+}
+
+@derive(Copy, Show)
+struct ValidationError {
+    code: u32
+    clip_index: u64
+}
+
+fn validate_clip(span: ClipSpan, index: u64) -> u64 fails { ValidationError } {
+    if span.duration_ms == 0 {
+        // Código 1: duración nula
+        fail ValidationError { code: 1, clip_index: index }
+    }
+    if span.source_out_ms <= span.source_in_ms {
+        // Código 2: rango de fuente inválido (source_out <= source_in)
+        fail ValidationError { code: 2, clip_index: index }
+    }
+    span.start_ms + span.duration_ms
+}
+
+fn check_pair_overlap(a: ClipSpan, b: ClipSpan, index_b: u64) -> bool fails { ValidationError } {
+    if a.track_index != b.track_index {
+        return false
+    }
+    let a_end = a.start_ms + a.duration_ms
+    let b_end = b.start_ms + b.duration_ms
+    if a.start_ms < b_end && b.start_ms < a_end {
+        // Código 3: solapamiento detectado en la misma pista
+        fail ValidationError { code: 3, clip_index: index_b }
+    }
+    false
+}
+
+fn write_edl_header(path: str, title: str) -> () needs { std.sys.Fs } {
+    let header = "TITLE: " + title + "\nFCM: NON-DROP FRAME\n"
+    std.sys.Fs.write_text(path, header)
+}
+
+test "validate valid non-overlapping clip pair" {
+    let c1 = ClipSpan {
+        track_index: 1,
+        start_ms: 0,
+        duration_ms: 2000,
+        source_in_ms: 0,
+        source_out_ms: 2000,
+    }
+    let c2 = ClipSpan {
+        track_index: 1,
+        start_ms: 2000,
+        duration_ms: 1500,
+        source_in_ms: 500,
+        source_out_ms: 2000,
+    }
+    let end1 = validate_clip(c1, 0)?
+    let end2 = validate_clip(c2, 1)?
+    assert end1 == 2000
+    assert end2 == 3500
+    assert check_pair_overlap(c1, c2, 1)? == false
+}
+
+test "write edl header with simulated MemFs" {
+    provide { std.sys.MemFs } {
+        write_edl_header("proyecto.edl", "Dialektico Demo")
+        let content = std.sys.Fs.read_text("proyecto.edl") ?? ""
+        assert content.contains("TITLE: Dialektico Demo")
+    }
+}

@@ -28,7 +28,9 @@ function WaveformSvg({ peaks }: { peaks?: number[] }) {
 export function TimelinePanel() {
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedOverlayId = useEditorStore((s) => s.selectedOverlayId);
   const playheadSec = useEditorStore((s) => s.playheadSec);
+  const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
   const tool = useEditorStore((s) => s.tool);
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const zoomPxPerSec = useEditorStore((s) => s.zoomPxPerSec);
@@ -325,6 +327,34 @@ export function TimelinePanel() {
                   {t.major && <span className="tl-tick-label">{t.sec}s</span>}
                 </div>
               ))}
+            </div>
+
+            <div style={{ display: 'contents' }}>
+              <div className="tl-track-header">
+                <div className="tl-track-header-top">
+                  <span className="tl-track-name" style={{ color: 'var(--rosa)' }}>G1</span>
+                  <span style={{ fontSize: 10, color: 'var(--gris)' }}>Gráficos</span>
+                </div>
+              </div>
+              <div className="tl-track-lane" style={{ width: laneWidthPx }}>
+                {(project.overlays ?? []).map((ov) => (
+                  <div
+                    key={ov.id}
+                    className={`tl-clip tl-clip--image ${selectedOverlayId === ov.id ? 'selected' : ''}`}
+                    style={{
+                      left: `${ov.startSec * zoomPxPerSec}px`,
+                      width: `${Math.max(24, ov.durationSec * zoomPxPerSec)}px`,
+                      borderTopColor: ov.accentColor,
+                    }}
+                    onClick={() => {
+                      setSelectedOverlayId(ov.id);
+                      setPlayheadSec(ov.startSec);
+                    }}
+                  >
+                    <span className="tl-clip-label">{ov.title}</span>
+                  </div>
+                ))}
+              </div>
             </div>
 
             {project.tracks.map((track) => {

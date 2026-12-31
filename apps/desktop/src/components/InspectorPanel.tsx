@@ -154,8 +154,11 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
 
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedOverlayId = useEditorStore((s) => s.selectedOverlayId);
   const playheadSec = useEditorStore((s) => s.playheadSec);
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
+  const updateOverlay = useEditorStore((s) => s.updateOverlay);
+  const deleteOverlay = useEditorStore((s) => s.deleteOverlay);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
   const updateClipEffects = useEditorStore((s) => s.updateClipEffects);
@@ -180,6 +183,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   const deleteSubtitleCue = useEditorStore((s) => s.deleteSubtitleCue);
 
   const clip = project.clips.find((c) => c.id === selectedClipId) ?? null;
+  const selectedOverlay = (project.overlays ?? []).find((o) => o.id === selectedOverlayId) ?? null;
   const videoClip = clip && clip.kind === 'video' ? clip : project.clips.find((c) => c.kind === 'video') ?? null;
   const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
 
@@ -389,7 +393,96 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
       <div className="tl-panel-body dk-scrollbar">
         {tab === 'effects' && (
           <>
-            {!clip ? (
+            {selectedOverlay ? (
+              <div className="tl-section">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span className="dk-tab" style={{ fontSize: 12, background: selectedOverlay.accentColor }}>
+                    Plantilla · {selectedOverlay.kind}
+                  </span>
+                  <button type="button" className="tl-mini-btn" onClick={() => deleteOverlay(selectedOverlay.id)}>
+                    Eliminar
+                  </button>
+                </div>
+                <label className="tl-field">
+                  <span>Título</span>
+                  <input
+                    className="tl-select"
+                    style={{ gridColumn: 'span 2' }}
+                    value={selectedOverlay.title}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { title: e.target.value })}
+                  />
+                </label>
+                <label className="tl-field">
+                  <span>Subtítulo</span>
+                  <input
+                    className="tl-select"
+                    style={{ gridColumn: 'span 2' }}
+                    value={selectedOverlay.subtitle}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { subtitle: e.target.value })}
+                  />
+                </label>
+                <label className="tl-field">
+                  <span>Personaje</span>
+                  <select
+                    className="tl-select"
+                    style={{ gridColumn: 'span 2' }}
+                    value={selectedOverlay.character}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { character: e.target.value as typeof selectedOverlay.character })}
+                  >
+                    <option value="none">Ninguno</option>
+                    <option value="mmerf">Mmerf</option>
+                    <option value="dialektico">Dialéktico</option>
+                    <option value="aelacor">Aleacor</option>
+                    <option value="kagnadi">Kagnadi</option>
+                  </select>
+                </label>
+                <label className="tl-field">
+                  <span>Acento</span>
+                  <input
+                    type="color"
+                    value={selectedOverlay.accentColor}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { accentColor: e.target.value })}
+                  />
+                  <span className="tl-field-val">{selectedOverlay.accentColor}</span>
+                </label>
+                <label className="tl-field">
+                  <span>Inicio</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    className="tl-select"
+                    value={selectedOverlay.startSec}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { startSec: Math.max(0, Number(e.target.value)) })}
+                  />
+                  <span className="tl-field-val">s</span>
+                </label>
+                <label className="tl-field">
+                  <span>Duración</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.5}
+                    className="tl-select"
+                    value={selectedOverlay.durationSec}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { durationSec: Math.max(0.5, Number(e.target.value)) })}
+                  />
+                  <span className="tl-field-val">s</span>
+                </label>
+                <label className="tl-field">
+                  <span>Escala</span>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2}
+                    step={0.05}
+                    value={selectedOverlay.scale}
+                    onChange={(e) => updateOverlay(selectedOverlay.id, { scale: Number(e.target.value) })}
+                  />
+                  <span className="tl-field-val">{Math.round(selectedOverlay.scale * 100)}%</span>
+                </label>
+              </div>
+            ) : !clip ? (
               <p style={{ color: 'var(--gris)' }}>Selecciona un clip en el timeline para animar, añadir transiciones o efectos.</p>
             ) : (
               <>

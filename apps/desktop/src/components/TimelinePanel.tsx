@@ -1,6 +1,6 @@
 import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
-import type { TimelineClip, Track } from '../types/project';
+import { hasActiveEffects, type TimelineClip, type Track } from '../types/project';
 
 function WaveformSvg({ peaks }: { peaks?: number[] }) {
   if (!peaks || peaks.length === 0) return null;
@@ -48,6 +48,7 @@ export function TimelinePanel() {
   const splitClipAtTime = useEditorStore((s) => s.splitClipAtTime);
   const unlinkClip = useEditorStore((s) => s.unlinkClip);
   const rippleDeleteClip = useEditorStore((s) => s.rippleDeleteClip);
+  const createFreezeFrameAtPlayhead = useEditorStore((s) => s.createFreezeFrameAtPlayhead);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
 
@@ -286,6 +287,15 @@ export function TimelinePanel() {
             >
               Cortar en cabezal
             </button>
+            <button
+              type="button"
+              className="dk-btn-ghost"
+              title="Crear cuadro congelado (2s) del clip seleccionado"
+              disabled={!selectedClipId}
+              onClick={() => selectedClipId && createFreezeFrameAtPlayhead(selectedClipId)}
+            >
+              Congelar
+            </button>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -361,8 +371,36 @@ export function TimelinePanel() {
                             onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')}
                           />
                           <span className="tl-clip-label">{clip.name}</span>
+                          {clip.reversed && <span className="tl-clip-time-badge" title="Reversa">REV</span>}
+                          {clip.freezeFrameSec !== null && <span className="tl-clip-time-badge" title="Freeze Frame">FRZ</span>}
+                          {hasActiveEffects(clip) && <span className="tl-clip-fx-badge" title="Efectos / Color / LUT">FX</span>}
                           {clip.matting?.enabled && <span className="tl-clip-ai-badge" title="Recorte IA sin pantalla verde">IA</span>}
                           {clip.linkedClipId && <span className="tl-clip-link-badge" title="Vinculado">⛓</span>}
+                          {clip.transitionIn?.type !== 'none' && (
+                            <div
+                              className="tl-trans-wedge tl-trans-wedge--in"
+                              style={{ width: `${Math.min(width * 0.45, clip.transitionIn.durationSec * zoomPxPerSec)}px` }}
+                              title={`Transición entrada: ${clip.transitionIn.type}`}
+                            />
+                          )}
+                          {clip.transitionOut?.type !== 'none' && (
+                            <div
+                              className="tl-trans-wedge tl-trans-wedge--out"
+                              style={{ width: `${Math.min(width * 0.45, clip.transitionOut.durationSec * zoomPxPerSec)}px` }}
+                              title={`Transición salida: ${clip.transitionOut.type}`}
+                            />
+                          )}
+                          {Object.values(clip.keyframes ?? {})
+                            .flat()
+                            .filter(Boolean)
+                            .map((kf) => (
+                              <span
+                                key={kf!.id}
+                                className="tl-clip-kf-diamond"
+                                style={{ left: `${Math.min(100, Math.max(0, (kf!.timeSec / clip.durationSec) * 100))}%` }}
+                                title={`Keyframe @ ${kf!.timeSec.toFixed(2)}s`}
+                              />
+                            ))}
                           {clip.kind === 'audio' && <WaveformSvg peaks={asset?.waveformPeaks} />}
                           <div
                             className="tl-trim-handle tl-trim-handle--right"

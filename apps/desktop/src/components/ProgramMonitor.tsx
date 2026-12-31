@@ -1,7 +1,104 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type CSSProperties } from 'react';
+import { evaluateClipStateAtTime } from '../engine/keyframes';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
 import { resolveWorkerUrl } from '../services/workerClient';
 import { formatTimecode, type SafeGuideMode, type TimelineClip } from '../types/project';
+
+function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
+  const localTime = Math.max(0, playheadSec - clip.startSec);
+  const state = evaluateClipStateAtTime(clip, localTime);
+  const fx = clip.effects;
+  const col = clip.color;
+
+  let tx = state.x;
+  let ty = state.y;
+  let scale = state.scale;
+  let opacity = state.opacity;
+  let clipPath: string | undefined;
+  let extraBlur = 0;
+
+  // Transición de entrada
+  const tin = clip.transitionIn;
+  if (tin && tin.type !== 'none' && state.inProgress < 1) {
+    const p = state.inProgress;
+    if (tin.type === 'cross-dissolve' || tin.type === 'dip-to-black') opacity *= p;
+    else if (tin.type === 'slide-left') tx += (1 - p) * 640;
+    else if (tin.type === 'wipe-left') clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
+    else if (tin.type === 'wipe-right') clipPath = `inset(0 0 0 ${(1 - p) * 100}%)`;
+    else if (tin.type === 'zoom-in') {
+      scale *= 0.65 + 0.35 * p;
+      opacity *= p;
+    } else if (tin.type === 'pixelize') {
+      extraBlur += (1 - p) * 8;
+      opacity *= Math.min(1, p * 1.4);
+    } else if (tin.type === 'glitch') {
+      tx += Math.sin(p * 40) * (1 - p) * 28;
+      opacity *= Math.min(1, p * 1.6);
+    }
+  }
+
+  // Transición de salida
+  const tout = clip.transitionOut;
+  if (tout && tout.type !== 'none' && state.outProgress < 1) {
+    const p = state.outProgress;
+    if (tout.type === 'cross-dissolve' || tout.type === 'dip-to-black') opacity *= p;
+    else if (tout.type === 'slide-left') tx -= (1 - p) * 640;
+    else if (tout.type === 'wipe-left') clipPath = `inset(0 0 0 ${(1 - p) * 100}%)`;
+    else if (tout.type === 'wipe-right') clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
+    else if (tout.type === 'zoom-in') {
+      scale *= 1 + (1 - p) * 0.25;
+      opacity *= p;
+    } else if (tout.type === 'pixelize') {
+      extraBlur += (1 - p) * 8;
+      opacity *= Math.min(1, p * 1.4);
+    } else if (tout.type === 'glitch') {
+      tx -= Math.sin(p * 40) * (1 - p) * 28;
+      opacity *= Math.min(1, p * 1.6);
+    }
+  }
+
+  // Recorte (Crop)
+  const crop = fx?.crop;
+  if (!clipPath && crop && (crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0)) {
+    clipPath = `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`;
+  }
+
+  const hueShift = (col?.temperature ?? 0) * 18 + (col?.tint ?? 0) * 16;
+  const totalBlur = (fx?.blurPx ?? 0) + extraBlur;
+  const contrastAdj = (col?.contrast ?? 1) + (fx?.sharpen ?? 0) * 0.14;
+  const brightnessAdj = 1 + (col?.exposure ?? 0) + ((col?.highlights ?? 0) + (col?.shadows ?? 0)) * 0.12;
+  const filterParts = [
+    `brightness(${brightnessAdj.toFixed(3)})`,
+    `contrast(${contrastAdj.toFixed(3)})`,
+    `saturate(${(col?.saturation ?? 1).toFixed(3)})`,
+  ];
+  if (Math.abs(hueShift) > 0.5) filterParts.push(`hue-rotate(${hueShift.toFixed(1)}deg)`);
+  if (totalBlur > 0.2) filterParts.push(`blur(${totalBlur.toFixed(1)}px)`);
+  if ((fx?.chromaticAberration ?? 0) > 0.5) {
+    filterParts.push(`drop-shadow(${fx.chromaticAberration * 0.5}px 0 0 rgba(255,0,60,0.45))`);
+  }
+
+  const style: CSSProperties = {
+    opacity,
+    filter: filterParts.join(' '),
+    transform: `translate(${tx}px, ${ty}px) scale(${scale}) rotate(${state.rotation}deg)`,
+    mixBlendMode: (fx?.blendMode ?? 'normal') as CSSProperties['mixBlendMode'],
+    clipPath,
+  };
+
+  return { style, state };
+}
+
+function computeSourceTime(clip: TimelineClip, playheadSec: number): number {
+  if (clip.freezeFrameSec !== null && clip.freezeFrameSec !== undefined) {
+    return clip.freezeFrameSec;
+  }
+  const localElapsed = Math.max(0, playheadSec - clip.startSec) * clip.speed;
+  if (clip.reversed) {
+    return Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed);
+  }
+  return clip.sourceInSec + localElapsed;
+}
 
 function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
   clip: TimelineClip;
@@ -11,46 +108,73 @@ function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
   playbackRate: number;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
-  const localTime = clip.sourceInSec + (playheadSec - clip.startSec) * clip.speed;
+  const pixelCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceTime = computeSourceTime(clip, playheadSec);
+  const isPixelArt = Boolean(clip.effects?.pixelArt?.enabled);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (Math.abs(el.currentTime - localTime) > 0.14) {
+    if (clip.freezeFrameSec !== null || clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.14) {
       try {
-        el.currentTime = Math.max(0, localTime);
+        el.currentTime = Math.max(0, sourceTime);
       } catch {
         // Ignore seek before metadata ready
       }
     }
     el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-    if (isPlaying && playbackRate > 0) {
+    if (isPlaying && playbackRate > 0 && !clip.reversed && clip.freezeFrameSec === null) {
       void el.play().catch(() => undefined);
     } else {
       el.pause();
     }
-  }, [localTime, isPlaying, playbackRate, clip.speed]);
+  }, [sourceTime, isPlaying, playbackRate, clip.speed, clip.reversed, clip.freezeFrameSec]);
 
-  const filter = `brightness(${1 + clip.color.exposure}) contrast(${clip.color.contrast}) saturate(${clip.color.saturation})`;
-  const transform = `translate(${clip.transform.x}px, ${clip.transform.y}px) scale(${clip.transform.scale}) rotate(${clip.transform.rotation}deg)`;
+  // Preview en vivo del Shader Pixel Art Dialéktico (baja resolución + cuantización de paleta)
+  useEffect(() => {
+    if (!isPixelArt) return;
+    const el = ref.current;
+    const canvas = pixelCanvasRef.current;
+    if (!el || !canvas || el.readyState < 2) return;
 
-  return (
-    <video
-      ref={ref}
-      src={src}
-      muted
-      playsInline
-      className="tl-monitor-layer"
-      style={{ opacity: clip.transform.opacity, filter, transform }}
-    />
-  );
+    const targetW = Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth));
+    const aspect = (el.videoHeight || 360) / (el.videoWidth || 640);
+    const targetH = Math.max(68, Math.round(targetW * aspect));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(el, 0, 0, targetW, targetH);
+
+    const levels = Math.max(4, Math.min(32, clip.effects.pixelArt.colorLevels));
+    const step = 255 / (levels - 1);
+    const img = ctx.getImageData(0, 0, targetW, targetH);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.round(d[i] / step) * step;
+      d[i + 1] = Math.round(d[i + 1] / step) * step;
+      d[i + 2] = Math.round(d[i + 2] / step) * step;
+    }
+    ctx.putImageData(img, 0, 0);
+  }, [isPixelArt, playheadSec, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels]);
+
+  const { style } = computeClipPresentation(clip, playheadSec);
+
+  if (isPixelArt) {
+    return (
+      <>
+        <video ref={ref} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
+        <canvas ref={pixelCanvasRef} className="tl-monitor-layer dk-pixel-icon" style={style} />
+      </>
+    );
+  }
+
+  return <video ref={ref} src={src} muted playsInline className="tl-monitor-layer" style={style} />;
 }
 
-/**
- * Compositor en tiempo real para clips con eliminación de fondo sin pantalla verde.
- * Sincroniza el video fuente + la máscara alfa en escala de grises en un <canvas> 2D
- * aplicando transparencia real (o desenfoque / color sólido) sobre la pista inferior.
- */
 function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbackRate }: {
   clip: TimelineClip;
   src: string;
@@ -63,26 +187,26 @@ function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbac
   const alphaRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const localTime = clip.sourceInSec + (playheadSec - clip.startSec) * clip.speed;
+  const sourceTime = computeSourceTime(clip, playheadSec);
 
   useEffect(() => {
     for (const el of [rgbRef.current, alphaRef.current]) {
       if (!el) continue;
-      if (Math.abs(el.currentTime - localTime) > 0.14) {
+      if (clip.freezeFrameSec !== null || clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.14) {
         try {
-          el.currentTime = Math.max(0, localTime);
+          el.currentTime = Math.max(0, sourceTime);
         } catch {
           // Ignore seek before ready
         }
       }
       el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-      if (isPlaying && playbackRate > 0) {
+      if (isPlaying && playbackRate > 0 && !clip.reversed && clip.freezeFrameSec === null) {
         void el.play().catch(() => undefined);
       } else {
         el.pause();
       }
     }
-  }, [localTime, isPlaying, playbackRate, clip.speed]);
+  }, [sourceTime, isPlaying, playbackRate, clip.speed, clip.reversed, clip.freezeFrameSec]);
 
   useEffect(() => {
     const rgb = rgbRef.current;
@@ -98,9 +222,7 @@ function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbac
       canvas.height = vh;
     }
 
-    if (!offCanvasRef.current) {
-      offCanvasRef.current = document.createElement('canvas');
-    }
+    if (!offCanvasRef.current) offCanvasRef.current = document.createElement('canvas');
     const off = offCanvasRef.current;
     if (off.width !== vw || off.height !== vh) {
       off.width = vw;
@@ -132,59 +254,68 @@ function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbac
 
     const fg = fgImg.data;
     const al = alImg.data;
-    for (let i = 0; i < fg.length; i += 4) {
-      fg[i + 3] = al[i]; // Canal rojo en escala de grises == alfa
-    }
+    for (let i = 0; i < fg.length; i += 4) fg[i + 3] = al[i];
     octx.putImageData(fgImg, 0, 0);
     ctx.drawImage(off, 0, 0, vw, vh);
   }, [playheadSec, isPlaying, clip.matting.backgroundMode, clip.matting.blurStrength, clip.matting.backgroundColor]);
 
-  const filter = `brightness(${1 + clip.color.exposure}) contrast(${clip.color.contrast}) saturate(${clip.color.saturation})`;
-  const transform = `translate(${clip.transform.x}px, ${clip.transform.y}px) scale(${clip.transform.scale}) rotate(${clip.transform.rotation}deg)`;
+  const { style } = computeClipPresentation(clip, playheadSec);
 
   return (
     <>
       <video ref={rgbRef} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
       <video ref={alphaRef} src={alphaSrc} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
-      <canvas
-        ref={canvasRef}
-        className="tl-monitor-layer"
-        style={{ opacity: clip.transform.opacity, filter, transform }}
-      />
+      <canvas ref={canvasRef} className="tl-monitor-layer" style={style} />
     </>
   );
 }
 
-function AudioLayer({ clip, src, playheadSec, isPlaying, playbackRate, muted }: {
+function AudioLayer({ clip, src, playheadSec, isPlaying, playbackRate, muted, masterVolDb }: {
   clip: TimelineClip;
   src: string;
   playheadSec: number;
   isPlaying: boolean;
   playbackRate: number;
   muted: boolean;
+  masterVolDb: number;
 }) {
   const ref = useRef<HTMLAudioElement | null>(null);
-  const localTime = clip.sourceInSec + (playheadSec - clip.startSec) * clip.speed;
+  const localElapsed = Math.max(0, playheadSec - clip.startSec);
+  const evalState = evaluateClipStateAtTime(clip, localElapsed);
+  const sourceTime = clip.reversed
+    ? Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed * clip.speed)
+    : clip.sourceInSec + localElapsed * clip.speed;
+
+  // Aplicar fades de audio
+  let fadeMult = 1;
+  if (clip.audio.fadeInSec > 0.02 && localElapsed < clip.audio.fadeInSec) {
+    fadeMult *= Math.min(1, localElapsed / clip.audio.fadeInSec);
+  }
+  const rem = clip.durationSec - localElapsed;
+  if (clip.audio.fadeOutSec > 0.02 && rem < clip.audio.fadeOutSec) {
+    fadeMult *= Math.max(0, rem / clip.audio.fadeOutSec);
+  }
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.muted = muted || clip.audio.muted;
-    el.volume = Math.min(1, Math.max(0, Math.pow(10, clip.audio.volumeDb / 20)));
-    if (Math.abs(el.currentTime - localTime) > 0.18) {
+    const totalDb = evalState.volumeDb + masterVolDb;
+    el.volume = Math.min(1, Math.max(0, Math.pow(10, totalDb / 20) * fadeMult));
+    if (clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.18) {
       try {
-        el.currentTime = Math.max(0, localTime);
+        el.currentTime = Math.max(0, sourceTime);
       } catch {
         // Ignore seek before metadata ready
       }
     }
     el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-    if (isPlaying && playbackRate > 0 && !el.muted) {
+    if (isPlaying && playbackRate > 0 && !el.muted && !clip.reversed) {
       void el.play().catch(() => undefined);
     } else {
       el.pause();
     }
-  }, [localTime, isPlaying, playbackRate, muted, clip.audio.muted, clip.audio.volumeDb, clip.speed]);
+  }, [sourceTime, isPlaying, playbackRate, muted, clip.audio.muted, evalState.volumeDb, masterVolDb, fadeMult, clip.speed, clip.reversed]);
 
   return <audio ref={ref} src={src} preload="auto" />;
 }
@@ -248,6 +379,7 @@ export function ProgramMonitor() {
     return playheadSec >= c.startSec && playheadSec < c.startSec + c.durationSec;
   });
 
+  const maxVignette = activeVideoClips.reduce((m, c) => Math.max(m, c.effects?.vignette ?? 0), 0);
   const activeSubtitle = project.subtitleCues.find((s) => playheadSec >= s.startSec && playheadSec <= s.endSec);
   const subStyle = project.subtitleStyle;
   const aspectRatio = `${project.settings.width} / ${project.settings.height}`;
@@ -299,17 +431,8 @@ export function ProgramMonitor() {
             const src = resolveWorkerUrl(asset?.streamUrl ?? asset?.localObjectUrl);
             if (!src) return null;
             if (clip.kind === 'image') {
-              const filter = `brightness(${1 + clip.color.exposure}) contrast(${clip.color.contrast}) saturate(${clip.color.saturation})`;
-              const transform = `translate(${clip.transform.x}px, ${clip.transform.y}px) scale(${clip.transform.scale}) rotate(${clip.transform.rotation}deg)`;
-              return (
-                <img
-                  key={clip.id}
-                  src={src}
-                  alt={clip.name}
-                  className="tl-monitor-layer"
-                  style={{ opacity: clip.transform.opacity, filter, transform }}
-                />
-              );
+              const { style } = computeClipPresentation(clip, playheadSec);
+              return <img key={clip.id} src={src} alt={clip.name} className="tl-monitor-layer" style={style} />;
             }
             const alphaSrc = clip.matting?.enabled ? resolveWorkerUrl(clip.matting.alphaUrl) : null;
             if (alphaSrc) {
@@ -336,6 +459,17 @@ export function ProgramMonitor() {
               />
             );
           })}
+
+          {maxVignette > 0.05 && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                background: `radial-gradient(ellipse at center, transparent ${Math.max(25, 72 - maxVignette * 35)}%, rgba(0,0,0,${Math.min(0.88, maxVignette * 0.9)}) 100%)`,
+              }}
+            />
+          )}
 
           {activeVideoClips.length === 0 && (
             <div
@@ -417,6 +551,7 @@ export function ProgramMonitor() {
                 isPlaying={isPlaying}
                 playbackRate={playbackRate}
                 muted={muted}
+                masterVolDb={project.audioMaster?.volumeDb ?? 0}
               />
             );
           })}

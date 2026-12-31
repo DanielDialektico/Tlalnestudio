@@ -4,6 +4,36 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
+EasingType = Literal["linear", "hold", "ease-in", "ease-out", "ease-in-out", "cubic-bezier"]
+KeyframeableProp = Literal["x", "y", "scale", "rotation", "opacity", "volumeDb"]
+VideoTransitionType = Literal[
+    "none",
+    "cross-dissolve",
+    "dip-to-black",
+    "wipe-left",
+    "wipe-right",
+    "slide-left",
+    "zoom-in",
+    "pixelize",
+    "glitch",
+]
+AudioFadeCurve = Literal["qsin", "exp", "tri"]
+BlendMode = Literal["normal", "screen", "multiply", "overlay"]
+
+
+class Keyframe(BaseModel):
+    id: str
+    timeSec: float = Field(ge=0.0)
+    value: float
+    easing: EasingType = "linear"
+    bezier: Optional[list[float]] = None
+
+
+class ClipTransition(BaseModel):
+    type: VideoTransitionType = "none"
+    durationSec: float = Field(default=0.5, ge=0.05, le=5.0)
+
+
 class ClipTransform(BaseModel):
     x: float = 0.0
     y: float = 0.0
@@ -16,12 +46,65 @@ class ClipAudio(BaseModel):
     volumeDb: float = Field(default=0.0, ge=-60.0, le=12.0)
     pan: float = Field(default=0.0, ge=-1.0, le=1.0)
     muted: bool = False
+    fadeInSec: float = Field(default=0.0, ge=0.0, le=10.0)
+    fadeOutSec: float = Field(default=0.0, ge=0.0, le=10.0)
+    fadeCurve: AudioFadeCurve = "qsin"
+    eqLowDb: float = Field(default=0.0, ge=-12.0, le=12.0)
+    eqMidDb: float = Field(default=0.0, ge=-12.0, le=12.0)
+    eqHighDb: float = Field(default=0.0, ge=-12.0, le=12.0)
+    compressor: bool = False
+    denoise: bool = False
+    denoiseStrength: float = Field(default=12.0, ge=0.0, le=30.0)
+
+
+class AudioMasterSettings(BaseModel):
+    volumeDb: float = Field(default=0.0, ge=-36.0, le=12.0)
+    normalizeLufs: bool = False
+    targetLufs: float = Field(default=-14.0, ge=-24.0, le=-8.0)
 
 
 class ClipColor(BaseModel):
     exposure: float = Field(default=0.0, ge=-1.0, le=1.0)
     contrast: float = Field(default=1.0, ge=0.0, le=2.0)
     saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    temperature: float = Field(default=0.0, ge=-1.0, le=1.0)
+    tint: float = Field(default=0.0, ge=-1.0, le=1.0)
+    highlights: float = Field(default=0.0, ge=-1.0, le=1.0)
+    shadows: float = Field(default=0.0, ge=-1.0, le=1.0)
+    lutId: Optional[str] = None
+    lutIntensity: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class ChromaKeyEffect(BaseModel):
+    enabled: bool = False
+    color: str = "#00FF00"
+    similarity: float = Field(default=0.18, ge=0.01, le=0.6)
+    blend: float = Field(default=0.08, ge=0.0, le=0.5)
+
+
+class PixelArtEffect(BaseModel):
+    enabled: bool = False
+    targetWidth: int = Field(default=360, ge=180, le=720)
+    colorLevels: int = Field(default=12, ge=4, le=32)
+
+
+class CropEffect(BaseModel):
+    top: float = Field(default=0.0, ge=0.0, le=45.0)
+    right: float = Field(default=0.0, ge=0.0, le=45.0)
+    bottom: float = Field(default=0.0, ge=0.0, le=45.0)
+    left: float = Field(default=0.0, ge=0.0, le=45.0)
+
+
+class ClipEffects(BaseModel):
+    blurPx: float = Field(default=0.0, ge=0.0, le=30.0)
+    sharpen: float = Field(default=0.0, ge=0.0, le=2.0)
+    vignette: float = Field(default=0.0, ge=0.0, le=1.0)
+    chromaticAberration: float = Field(default=0.0, ge=0.0, le=20.0)
+    glow: float = Field(default=0.0, ge=0.0, le=1.0)
+    chromaKey: ChromaKeyEffect = Field(default_factory=ChromaKeyEffect)
+    pixelArt: PixelArtEffect = Field(default_factory=PixelArtEffect)
+    crop: CropEffect = Field(default_factory=CropEffect)
+    blendMode: BlendMode = "normal"
 
 
 class ClipMatting(BaseModel):
@@ -92,10 +175,16 @@ class TimelineClip(BaseModel):
     sourceOutSec: float = Field(gt=0.0)
     linkedClipId: Optional[str] = None
     speed: float = Field(default=1.0, gt=0.1, le=8.0)
+    reversed: bool = False
+    freezeFrameSec: Optional[float] = None
     transform: ClipTransform = Field(default_factory=ClipTransform)
     audio: ClipAudio = Field(default_factory=ClipAudio)
     color: ClipColor = Field(default_factory=ClipColor)
+    effects: ClipEffects = Field(default_factory=ClipEffects)
     matting: ClipMatting = Field(default_factory=ClipMatting)
+    transitionIn: ClipTransition = Field(default_factory=ClipTransition)
+    transitionOut: ClipTransition = Field(default_factory=ClipTransition)
+    keyframes: dict[str, list[Keyframe]] = Field(default_factory=dict)
 
 
 class SubtitleCue(BaseModel):
@@ -115,7 +204,7 @@ class ProjectSettings(BaseModel):
 
 
 class TlalneProject(BaseModel):
-    schemaVersion: str = "1.1.0"
+    schemaVersion: str = "1.2.0"
     id: str
     name: str
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
@@ -124,6 +213,7 @@ class TlalneProject(BaseModel):
     clips: list[TimelineClip] = Field(default_factory=list)
     subtitleCues: list[SubtitleCue] = Field(default_factory=list)
     subtitleStyle: SubtitleStyle = Field(default_factory=SubtitleStyle)
+    audioMaster: AudioMasterSettings = Field(default_factory=AudioMasterSettings)
 
 
 class ImportPathRequest(BaseModel):

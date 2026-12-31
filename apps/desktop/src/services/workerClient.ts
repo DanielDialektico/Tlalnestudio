@@ -266,3 +266,48 @@ export async function pollMattingJob(jobId: string): Promise<MattingJobStatus> {
   }
   return (await res.json()) as MattingJobStatus;
 }
+
+// --- Fase 3: LUTs .cube (Dialéktico + personalizados) ---
+
+export interface LutItem {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  url: string;
+}
+
+export async function fetchLuts(): Promise<LutItem[]> {
+  try {
+    const res = await fetch(`${WORKER_BASE_URL}/api/luts`, { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { luts: LutItem[] };
+    return data.luts ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadCustomLut(file: File): Promise<LutItem> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${WORKER_BASE_URL}/api/luts/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || 'No se pudo subir la LUT .cube');
+  }
+  return (await res.json()) as LutItem;
+}
+
+export async function fetchLutContent(lutId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${WORKER_BASE_URL}/api/luts/${lutId}`);
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}

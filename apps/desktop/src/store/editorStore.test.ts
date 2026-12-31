@@ -152,6 +152,35 @@ describe('Tlalnestudio editorStore', () => {
     expect(useEditorStore.getState().project.clips.filter((c) => c.kind === 'video')).toHaveLength(1);
   });
 
+  it('supports keyframes, animation presets, transitions, FX, reverse, freeze frame and audio master', () => {
+    const store = useEditorStore.getState();
+    store.importAsset(sampleVideo);
+    store.addClipToTrack(sampleVideo.id);
+    const v = useEditorStore.getState().project.clips.find((c) => c.kind === 'video')!;
+
+    useEditorStore.getState().applyClipAnimationPreset(v.id, 'pop-in');
+    useEditorStore.getState().updateClipTransition(v.id, 'in', { type: 'cross-dissolve', durationSec: 0.6 });
+    useEditorStore.getState().updateClipEffects(v.id, {
+      blurPx: 2,
+      pixelArt: { enabled: true, targetWidth: 360, colorLevels: 12 },
+    });
+    useEditorStore.getState().updateClipColor(v.id, { lutId: 'dialektico_noche', temperature: 0.2 });
+    useEditorStore.getState().toggleClipReverse(v.id);
+    useEditorStore.getState().setPlayheadSec(3.0);
+    useEditorStore.getState().createFreezeFrameAtPlayhead(v.id);
+    useEditorStore.getState().updateAudioMaster({ volumeDb: 1.5, normalizeLufs: true, targetLufs: -14 });
+
+    const st = useEditorStore.getState().project;
+    const updatedV = st.clips.find((c) => c.id === v.id)!;
+    expect(updatedV.keyframes.scale?.length).toBe(3);
+    expect(updatedV.transitionIn.type).toBe('cross-dissolve');
+    expect(updatedV.effects.pixelArt.enabled).toBe(true);
+    expect(updatedV.color.lutId).toBe('dialektico_noche');
+    expect(updatedV.reversed).toBe(true);
+    expect(st.clips.some((c) => c.freezeFrameSec === 3.0)).toBe(true);
+    expect(st.audioMaster.normalizeLufs).toBe(true);
+  });
+
   it('serializes and reloads a .tlalne project cleanly', () => {
     const store = useEditorStore.getState();
     store.importAsset({ ...sampleVideo, localObjectUrl: 'blob:ephemeral' });

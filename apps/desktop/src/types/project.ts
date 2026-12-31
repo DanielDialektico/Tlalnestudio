@@ -8,6 +8,35 @@ export type SubtitleHighlightColor = '#3FE0D0' | '#E8B04B' | '#FF66CC' | '#5CCB5
 export type MattingMode = 'fast_rvm' | 'quality_birefnet';
 export type MattingBgMode = 'transparent' | 'blur' | 'color';
 
+export type EasingType = 'linear' | 'hold' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'cubic-bezier';
+export type KeyframeableProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volumeDb';
+export type VideoTransitionType =
+  | 'none'
+  | 'cross-dissolve'
+  | 'dip-to-black'
+  | 'wipe-left'
+  | 'wipe-right'
+  | 'slide-left'
+  | 'zoom-in'
+  | 'pixelize'
+  | 'glitch';
+export type AudioFadeCurve = 'qsin' | 'exp' | 'tri';
+export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay';
+export type AnimationPresetId = 'fade-in-out' | 'zoom-in-smooth' | 'slide-up-in' | 'pop-in' | 'camera-shake';
+
+export interface Keyframe {
+  id: string;
+  timeSec: number;
+  value: number;
+  easing: EasingType;
+  bezier?: [number, number, number, number];
+}
+
+export interface ClipTransition {
+  type: VideoTransitionType;
+  durationSec: number;
+}
+
 export interface ClipTransform {
   x: number;
   y: number;
@@ -20,12 +49,65 @@ export interface ClipAudio {
   volumeDb: number;
   pan: number;
   muted: boolean;
+  fadeInSec: number;
+  fadeOutSec: number;
+  fadeCurve: AudioFadeCurve;
+  eqLowDb: number;
+  eqMidDb: number;
+  eqHighDb: number;
+  compressor: boolean;
+  denoise: boolean;
+  denoiseStrength: number;
+}
+
+export interface AudioMasterSettings {
+  volumeDb: number;
+  normalizeLufs: boolean;
+  targetLufs: number;
 }
 
 export interface ClipColor {
   exposure: number;
   contrast: number;
   saturation: number;
+  temperature: number;
+  tint: number;
+  highlights: number;
+  shadows: number;
+  lutId: string | null;
+  lutIntensity: number;
+}
+
+export interface ChromaKeyEffect {
+  enabled: boolean;
+  color: string;
+  similarity: number;
+  blend: number;
+}
+
+export interface PixelArtEffect {
+  enabled: boolean;
+  targetWidth: number;
+  colorLevels: number;
+}
+
+export interface CropEffect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface ClipEffects {
+  blurPx: number;
+  sharpen: number;
+  vignette: number;
+  chromaticAberration: number;
+  glow: number;
+  chromaKey: ChromaKeyEffect;
+  pixelArt: PixelArtEffect;
+  crop: CropEffect;
+  blendMode: BlendMode;
 }
 
 export interface ClipMatting {
@@ -72,7 +154,6 @@ export interface MediaAsset {
   waveformUrl?: string | null;
   streamUrl?: string | null;
   waveformPeaks?: number[];
-  /** Fallback local object URL when worker is unavailable */
   localObjectUrl?: string;
 }
 
@@ -99,10 +180,16 @@ export interface TimelineClip {
   sourceOutSec: number;
   linkedClipId: string | null;
   speed: number;
+  reversed: boolean;
+  freezeFrameSec: number | null;
   transform: ClipTransform;
   audio: ClipAudio;
   color: ClipColor;
+  effects: ClipEffects;
   matting: ClipMatting;
+  transitionIn: ClipTransition;
+  transitionOut: ClipTransition;
+  keyframes: Partial<Record<KeyframeableProp, Keyframe[]>>;
 }
 
 export interface SubtitleCue {
@@ -131,6 +218,7 @@ export interface TlalneProject {
   clips: TimelineClip[];
   subtitleCues: SubtitleCue[];
   subtitleStyle: SubtitleStyle;
+  audioMaster: AudioMasterSettings;
 }
 
 export interface AspectPreset {
@@ -160,12 +248,50 @@ export const DEFAULT_AUDIO: ClipAudio = {
   volumeDb: 0,
   pan: 0,
   muted: false,
+  fadeInSec: 0,
+  fadeOutSec: 0,
+  fadeCurve: 'qsin',
+  eqLowDb: 0,
+  eqMidDb: 0,
+  eqHighDb: 0,
+  compressor: false,
+  denoise: false,
+  denoiseStrength: 12,
+};
+
+export const DEFAULT_AUDIO_MASTER: AudioMasterSettings = {
+  volumeDb: 0,
+  normalizeLufs: false,
+  targetLufs: -14,
 };
 
 export const DEFAULT_COLOR: ClipColor = {
   exposure: 0,
   contrast: 1,
   saturation: 1,
+  temperature: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  lutId: null,
+  lutIntensity: 1,
+};
+
+export const DEFAULT_EFFECTS: ClipEffects = {
+  blurPx: 0,
+  sharpen: 0,
+  vignette: 0,
+  chromaticAberration: 0,
+  glow: 0,
+  chromaKey: { enabled: false, color: '#00FF00', similarity: 0.18, blend: 0.08 },
+  pixelArt: { enabled: false, targetWidth: 360, colorLevels: 12 },
+  crop: { top: 0, right: 0, bottom: 0, left: 0 },
+  blendMode: 'normal',
+};
+
+export const DEFAULT_TRANSITION: ClipTransition = {
+  type: 'none',
+  durationSec: 0.5,
 };
 
 export const DEFAULT_MATTING: ClipMatting = {
@@ -187,6 +313,24 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   position: 'bottom',
   highlightColor: '#3FE0D0',
 };
+
+export function hasActiveEffects(clip: TimelineClip): boolean {
+  const fx = clip.effects ?? DEFAULT_EFFECTS;
+  const col = clip.color ?? DEFAULT_COLOR;
+  return Boolean(
+    fx.pixelArt.enabled ||
+      fx.chromaKey.enabled ||
+      fx.blurPx > 0.1 ||
+      fx.sharpen > 0.05 ||
+      fx.vignette > 0.05 ||
+      fx.chromaticAberration > 0.2 ||
+      fx.crop.top > 0 ||
+      fx.crop.right > 0 ||
+      fx.crop.bottom > 0 ||
+      fx.crop.left > 0 ||
+      col.lutId !== null
+  );
+}
 
 export function formatTimecode(seconds: number, fps = 30): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);

@@ -642,7 +642,7 @@
 }
 
 .tl-clip-ai-badge {
-  margin-left: auto;
+  margin-left: 2px;
   margin-right: 3px;
   margin-top: 2px;
   padding: 0 4px;
@@ -651,6 +651,118 @@
   background: var(--rosa);
   color: var(--noche);
   z-index: 2;
+}
+
+.tl-clip-fx-badge {
+  margin-left: 2px;
+  margin-right: 2px;
+  margin-top: 2px;
+  padding: 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  background: var(--cian);
+  color: var(--noche);
+  z-index: 2;
+}
+
+.tl-clip-time-badge {
+  margin-left: 2px;
+  margin-right: 2px;
+  margin-top: 2px;
+  padding: 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  background: var(--oro);
+  color: var(--noche);
+  z-index: 2;
+}
+
+.tl-trans-wedge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tl-trans-wedge--in {
+  left: 0;
+  background: linear-gradient(135deg, rgba(232, 176, 75, 0.42) 0%, transparent 55%);
+}
+
+.tl-trans-wedge--out {
+  right: 0;
+  background: linear-gradient(225deg, rgba(232, 176, 75, 0.42) 0%, transparent 55%);
+}
+
+.tl-clip-kf-diamond {
+  position: absolute;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  background: var(--oro);
+  border: 1px solid var(--negro);
+  transform: rotate(45deg);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tl-field-kf {
+  display: grid;
+  grid-template-columns: 20px 62px 1fr 48px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.tl-field-kf input[type='range'] {
+  accent-color: var(--cian);
+  width: 100%;
+}
+
+.tl-kf-btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: var(--noche);
+  border: 1px solid var(--borde-sutil);
+  color: var(--gris);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tl-kf-btn:hover,
+.tl-kf-btn.has-kf {
+  color: var(--oro);
+  border-color: var(--oro);
+}
+
+.tl-bezier-svg {
+  width: 100%;
+  height: 62px;
+  display: block;
+}
+
+.tl-scope-box {
+  background: var(--panel-elevado);
+  padding: 8px;
+  border-left: 3px solid var(--verde);
+}
+
+.tl-vu-bar {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  height: 10px;
+  align-items: center;
+}
+
+.tl-vu-seg {
+  flex: 1;
+  height: 8px;
 }
 
 .tl-subtitle-overlay--dialektico-pixel span {

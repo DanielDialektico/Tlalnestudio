@@ -1,28 +1,142 @@
 import { useEffect, useRef, useState } from 'react';
+import { applyEasing } from '../engine/keyframes';
 import { useEditorStore } from '../store/editorStore';
 import {
   detectAssetSilences,
   exportSubtitlesFile,
+  fetchLuts,
   fetchMattingPreviewFrame,
   pollMattingJob,
   pollSubtitleJob,
   startMattingJob,
   startSubtitleJob,
+  uploadCustomLut,
+  type LutItem,
   type MattingJobStatus,
   type SubtitleJobStatus,
   type WorkerHealth,
 } from '../services/workerClient';
-import type { MattingBgMode, MattingMode, SubtitleHighlightColor, SubtitlePreset } from '../types/project';
+import type {
+  AnimationPresetId,
+  AudioFadeCurve,
+  BlendMode,
+  EasingType,
+  KeyframeableProp,
+  MattingBgMode,
+  MattingMode,
+  SubtitleHighlightColor,
+  SubtitlePreset,
+  VideoTransitionType,
+} from '../types/project';
 
-type InspectorTab = 'effects' | 'subtitles' | 'matting';
+type InspectorTab = 'effects' | 'color' | 'audio' | 'subtitles' | 'matting';
 
 interface InspectorPanelProps {
   health: WorkerHealth | null;
 }
 
+const TRANSITION_OPTIONS: { value: VideoTransitionType; label: string }[] = [
+  { value: 'none', label: 'Ninguna' },
+  { value: 'cross-dissolve', label: 'Cross Dissolve' },
+  { value: 'dip-to-black', label: 'Dip to Black' },
+  { value: 'wipe-left', label: 'Wipe Izquierda' },
+  { value: 'wipe-right', label: 'Wipe Derecha' },
+  { value: 'slide-left', label: 'Slide Izquierda' },
+  { value: 'zoom-in', label: 'Zoom In' },
+  { value: 'pixelize', label: 'Pixelize' },
+  { value: 'glitch', label: 'Glitch' },
+];
+
+const ANIMATION_PRESETS: { id: AnimationPresetId; label: string }[] = [
+  { id: 'fade-in-out', label: 'Fade In/Out' },
+  { id: 'zoom-in-smooth', label: 'Zoom suave' },
+  { id: 'slide-up-in', label: 'Slide arriba' },
+  { id: 'pop-in', label: 'Pop in' },
+  { id: 'camera-shake', label: 'Shake' },
+];
+
+function BezierCurveGraph({ easing, bezier }: { easing: EasingType; bezier: [number, number, number, number] }) {
+  const pts: string[] = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24;
+    const y = applyEasing(t, easing, bezier);
+    const px = 8 + t * 84;
+    const py = 52 - y * 44;
+    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+  }
+  return (
+    <svg className="tl-bezier-svg" viewBox="0 0 100 60" aria-label="Curva de interpolación">
+      <rect x="8" y="8" width="84" height="44" fill="var(--noche)" stroke="var(--borde-sutil)" strokeWidth="1" />
+      <line x1="8" y1="52" x2="92" y2="8" stroke="var(--grafito)" strokeDasharray="3 3" strokeWidth="1" />
+      <polyline points={pts.join(' ')} fill="none" stroke="var(--cian)" strokeWidth="2" />
+    </svg>
+  );
+}
+
+function AleacorHistogram({ exposure, contrast, saturation }: { exposure: number; contrast: number; saturation: number }) {
+  // Scope visual estilizado reactivo a los ajustes Lumetri del clip
+  const bars = Array.from({ length: 24 }, (_, i) => {
+    const x = i / 23;
+    const shifted = Math.min(1, Math.max(0, (x - 0.5) * contrast + 0.5 + exposure * 0.45));
+    const r = Math.exp(-Math.pow((shifted - 0.42) * 3.8, 2)) * (0.65 + saturation * 0.25);
+    const g = Math.exp(-Math.pow((shifted - 0.5) * 4.2, 2)) * 0.85;
+    const b = Math.exp(-Math.pow((shifted - 0.58) * 3.6, 2)) * (0.6 + saturation * 0.28);
+    return { r, g, b };
+  });
+  return (
+    <div className="tl-scope-box">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <img src="/brand/characters/aelacor_1.png" alt="Aleacor" className="dk-pixel-icon" width={28} />
+        <div>
+          <span className="dk-tab" style={{ background: 'var(--verde)', color: 'var(--noche)', fontSize: 11, padding: '1px 7px' }}>
+            Aleacor · Scope RGB
+          </span>
+        </div>
+      </div>
+      <svg viewBox="0 0 120 42" style={{ width: '100%', height: 48, background: 'var(--noche)', display: 'block' }}>
+        {bars.map((bar, i) => {
+          const x = i * 5 + 1;
+          return (
+            <g key={i}>
+              <rect x={x} y={40 - bar.r * 36} width={4} height={bar.r * 36} fill="#B90101" opacity={0.55} />
+              <rect x={x} y={40 - bar.g * 36} width={4} height={bar.g * 36} fill="#5CCB5F" opacity={0.5} />
+              <rect x={x} y={40 - bar.b * 36} width={4} height={bar.b * 36} fill="#3FE0D0" opacity={0.45} />
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function VuMeter({ db, muted }: { db: number; muted: boolean }) {
+  const norm = muted ? 0 : Math.min(1, Math.max(0, (db + 36) / 48));
+  const segments = 12;
+  const lit = Math.round(norm * segments);
+  return (
+    <div className="tl-vu-bar" aria-hidden="true">
+      {Array.from({ length: segments }, (_, i) => {
+        const active = i < lit;
+        const color = i >= 10 ? '#B90101' : i >= 7 ? '#E8B04B' : '#5CCB5F';
+        return (
+          <span
+            key={i}
+            className="tl-vu-seg"
+            style={{ background: active ? color : 'var(--carbon)' }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function InspectorPanel({ health }: InspectorPanelProps) {
   const [tab, setTab] = useState<InspectorTab>('effects');
   const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [easing, setEasing] = useState<EasingType>('ease-in-out');
+  const [bezier, setBezier] = useState<[number, number, number, number]>([0.42, 0, 0.58, 1]);
+  const [luts, setLuts] = useState<LutItem[]>([]);
+  const lutInputRef = useRef<HTMLInputElement | null>(null);
 
   // Fase 4: Subtítulos Whisper
   const [whisperModel, setWhisperModel] = useState<'tiny' | 'base' | 'small' | 'medium' | 'large-v3-turbo'>('small');
@@ -32,7 +146,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   const [cuttingSilences, setCuttingSilences] = useState(false);
   const srtInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Fase 5: Eliminación de fondo sin pantalla verde
+  // Fase 5: Matting
   const [matteJob, setMatteJob] = useState<MattingJobStatus | null>(null);
   const [previewFrameUrl, setPreviewFrameUrl] = useState<string | null>(null);
   const [previewProvider, setPreviewProvider] = useState<string | null>(null);
@@ -44,9 +158,18 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
+  const updateClipEffects = useEditorStore((s) => s.updateClipEffects);
   const updateClipAudio = useEditorStore((s) => s.updateClipAudio);
   const updateClipMatting = useEditorStore((s) => s.updateClipMatting);
+  const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
   const updateClipSpeed = useEditorStore((s) => s.updateClipSpeed);
+  const toggleClipReverse = useEditorStore((s) => s.toggleClipReverse);
+  const createFreezeFrameAtPlayhead = useEditorStore((s) => s.createFreezeFrameAtPlayhead);
+  const updateAudioMaster = useEditorStore((s) => s.updateAudioMaster);
+  const toggleTrackFlag = useEditorStore((s) => s.toggleTrackFlag);
+  const setClipKeyframe = useEditorStore((s) => s.setClipKeyframe);
+  const removeClipKeyframe = useEditorStore((s) => s.removeClipKeyframe);
+  const applyClipAnimationPreset = useEditorStore((s) => s.applyClipAnimationPreset);
   const unlinkClip = useEditorStore((s) => s.unlinkClip);
   const cutSilencesFromClip = useEditorStore((s) => s.cutSilencesFromClip);
   const setSubtitleCues = useEditorStore((s) => s.setSubtitleCues);
@@ -58,8 +181,13 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
 
   const clip = project.clips.find((c) => c.id === selectedClipId) ?? null;
   const videoClip = clip && clip.kind === 'video' ? clip : project.clips.find((c) => c.kind === 'video') ?? null;
+  const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
 
-  // Poll Whisper subtitle job
+  useEffect(() => {
+    if (!health) return;
+    void fetchLuts().then(setLuts);
+  }, [health]);
+
   useEffect(() => {
     if (!subJob || subJob.status === 'completed' || subJob.status === 'failed') return;
     const timer = window.setInterval(async () => {
@@ -68,9 +196,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
         setSubJob(updated);
         if (updated.status === 'completed') {
           setSubtitleCues(updated.cues);
-          setAiMessage(
-            `Subtítulos listos: ${updated.cues.length} bloques (${updated.languageDetected ?? whisperLang}) en ${updated.deviceUsed}.`
-          );
+          setAiMessage(`Subtítulos listos: ${updated.cues.length} bloques (${updated.languageDetected ?? whisperLang}) en ${updated.deviceUsed}.`);
         } else if (updated.status === 'failed') {
           setAiMessage(`Error en Whisper: ${updated.error}`);
         }
@@ -81,7 +207,6 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
     return () => window.clearInterval(timer);
   }, [subJob, setSubtitleCues, whisperLang]);
 
-  // Poll Matting job
   useEffect(() => {
     if (!matteJob || matteJob.status === 'completed' || matteJob.status === 'failed') return;
     const timer = window.setInterval(async () => {
@@ -95,9 +220,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
             alphaUrl: updated.alphaUrl,
             previewUrl: updated.previewUrl,
           });
-          setAiMessage(
-            `Recorte IA listo: ${updated.framesProcessed} cuadros vía ${updated.providerUsed}. Activado en "${videoClip.name}".`
-          );
+          setAiMessage(`Recorte IA listo: ${updated.framesProcessed} cuadros vía ${updated.providerUsed}.`);
         } else if (updated.status === 'failed') {
           setAiMessage(`Error en recorte IA: ${updated.error}`);
         }
@@ -108,23 +231,33 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
     return () => window.clearInterval(timer);
   }, [matteJob, videoClip, updateClipMatting]);
 
-  // Cleanup preview frame blob URL on change
   useEffect(() => {
     return () => {
       if (previewFrameUrl) URL.revokeObjectURL(previewFrameUrl);
     };
   }, [previewFrameUrl]);
 
+  const addKeyframeNow = (prop: KeyframeableProp, value: number) => {
+    if (!clip) return;
+    const localT = Math.max(0, Math.min(clip.durationSec, playheadSec - clip.startSec));
+    setClipKeyframe(clip.id, prop, localT, value, easing, easing === 'cubic-bezier' ? bezier : undefined);
+  };
+
+  const handleUploadLut = async (file: File | undefined) => {
+    if (!file || !clip) return;
+    try {
+      const uploaded = await uploadCustomLut(file);
+      setLuts((prev) => [...prev, uploaded]);
+      updateClipColor(clip.id, { lutId: uploaded.id });
+    } catch (err) {
+      setAiMessage((err as Error).message);
+    }
+  };
+
   const handleTranscribeClick = async () => {
     const assetId = clip?.assetId ?? project.assets[0]?.id;
-    if (!assetId) {
-      setAiMessage('Importa primero un video o audio en el panel Medios.');
-      return;
-    }
-    if (!health) {
-      setAiMessage('Enciende el worker local (.\\scripts\\dev.ps1) para transcribir con Whisper.');
-      return;
-    }
+    if (!assetId) return setAiMessage('Importa primero un video o audio en Medios.');
+    if (!health) return setAiMessage('Enciende el worker local (.\\scripts\\dev.ps1).');
     setAiMessage(null);
     try {
       const created = await startSubtitleJob({
@@ -146,18 +279,14 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   };
 
   const handleCutSilences = async () => {
-    if (!clip || !health) {
-      setAiMessage('Selecciona un clip en el timeline con el worker local encendido.');
-      return;
-    }
+    if (!clip || !health) return setAiMessage('Selecciona un clip con el worker encendido.');
     setCuttingSilences(true);
     try {
       const silences = await detectAssetSilences(clip.assetId, -35, 0.45);
-      if (silences.length === 0) {
-        setAiMessage('No se detectaron silencios mayores a 0.45 s en este clip.');
-      } else {
+      if (silences.length === 0) setAiMessage('No se detectaron silencios mayores a 0.45 s.');
+      else {
         cutSilencesFromClip(clip.id, silences);
-        setAiMessage(`Se detectaron y recortaron ${silences.length} silencio(s) automáticamente.`);
+        setAiMessage(`Recortados ${silences.length} silencio(s) automáticamente.`);
       }
     } catch (err) {
       setAiMessage((err as Error).message);
@@ -167,10 +296,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   };
 
   const handleExportSubtitles = async (format: 'srt' | 'ass') => {
-    if (project.subtitleCues.length === 0) {
-      setAiMessage('No hay subtítulos para exportar.');
-      return;
-    }
+    if (project.subtitleCues.length === 0) return setAiMessage('No hay subtítulos para exportar.');
     try {
       const content = await exportSubtitlesFile({
         format,
@@ -193,10 +319,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   };
 
   const handlePreviewMattingFrame = async () => {
-    if (!videoClip || !health) {
-      setAiMessage('Selecciona un clip de video con el worker local encendido.');
-      return;
-    }
+    if (!videoClip || !health) return setAiMessage('Selecciona un clip de video con el worker encendido.');
     setPreviewLoading(true);
     setAiMessage(null);
     try {
@@ -221,10 +344,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
   };
 
   const handleProcessFullMatting = async () => {
-    if (!videoClip || !health) {
-      setAiMessage('Selecciona un clip de video con el worker local encendido.');
-      return;
-    }
+    if (!videoClip || !health) return setAiMessage('Selecciona un clip de video con el worker encendido.');
     setAiMessage(null);
     try {
       const created = await startMattingJob({
@@ -244,35 +364,25 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
     }
   };
 
+  const keyframeCount = (prop: KeyframeableProp) => clip?.keyframes?.[prop]?.length ?? 0;
+
   return (
     <aside className="tl-panel">
       <div className="tl-tabs-row" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'effects'}
-          className={`tl-tab-btn ${tab === 'effects' ? 'active' : ''}`}
-          onClick={() => setTab('effects')}
-        >
-          Efectos
+        <button type="button" role="tab" aria-selected={tab === 'effects'} className={`tl-tab-btn ${tab === 'effects' ? 'active' : ''}`} onClick={() => setTab('effects')}>
+          FX
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'subtitles'}
-          className={`tl-tab-btn ai ${tab === 'subtitles' ? 'active' : ''}`}
-          onClick={() => setTab('subtitles')}
-        >
-          Subtítulos
+        <button type="button" role="tab" aria-selected={tab === 'color'} className={`tl-tab-btn ${tab === 'color' ? 'active' : ''}`} onClick={() => setTab('color')}>
+          Color
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'matting'}
-          className={`tl-tab-btn ai ${tab === 'matting' ? 'active' : ''}`}
-          onClick={() => setTab('matting')}
-        >
-          IA Fondo
+        <button type="button" role="tab" aria-selected={tab === 'audio'} className={`tl-tab-btn ${tab === 'audio' ? 'active' : ''}`} onClick={() => setTab('audio')}>
+          Audio
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'subtitles'} className={`tl-tab-btn ai ${tab === 'subtitles' ? 'active' : ''}`} onClick={() => setTab('subtitles')}>
+          Subs
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'matting'} className={`tl-tab-btn ai ${tab === 'matting' ? 'active' : ''}`} onClick={() => setTab('matting')}>
+          IA
         </button>
       </div>
 
@@ -280,184 +390,451 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
         {tab === 'effects' && (
           <>
             {!clip ? (
-              <p style={{ color: 'var(--gris)' }}>Selecciona un clip en el timeline para ajustar sus controles.</p>
+              <p style={{ color: 'var(--gris)' }}>Selecciona un clip en el timeline para animar, añadir transiciones o efectos.</p>
             ) : (
               <>
                 <div className="tl-section">
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>{clip.name}</div>
-                  <div style={{ fontSize: 11, color: 'var(--gris)', marginBottom: 8 }}>
-                    {clip.startSec.toFixed(2)}s · dur {clip.durationSec.toFixed(2)}s
-                    {clip.linkedClipId ? ' · Vinculado' : ' · Independiente'}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{clip.name}</strong>
+                    {clip.linkedClipId && (
+                      <button type="button" className="tl-mini-btn" onClick={() => unlinkClip(clip.id)}>
+                        Unlink
+                      </button>
+                    )}
                   </div>
-                  {clip.linkedClipId && (
-                    <button type="button" className="dk-btn-ghost" onClick={() => unlinkClip(clip.id)}>
-                      Desvincular audio/video (Ctrl+L)
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <button type="button" className={`tl-mini-btn ${clip.reversed ? 'active' : ''}`} onClick={() => toggleClipReverse(clip.id)}>
+                      Reversa
                     </button>
-                  )}
+                    {clip.kind === 'video' && (
+                      <button type="button" className="tl-mini-btn" onClick={() => createFreezeFrameAtPlayhead(clip.id)}>
+                        Congelar cuadro
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {clip.kind !== 'audio' && (
                   <>
                     <div className="tl-section">
-                      <h3 className="tl-section-title">Movimiento</h3>
-                      <label className="tl-field">
-                        <span>Posición X</span>
-                        <input
-                          type="range"
-                          min={-600}
-                          max={600}
-                          step={1}
-                          value={clip.transform.x}
-                          onChange={(e) => updateClipTransform(clip.id, { x: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{clip.transform.x}px</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Posición Y</span>
-                        <input
-                          type="range"
-                          min={-600}
-                          max={600}
-                          step={1}
-                          value={clip.transform.y}
-                          onChange={(e) => updateClipTransform(clip.id, { y: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{clip.transform.y}px</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Escala</span>
-                        <input
-                          type="range"
-                          min={0.1}
-                          max={3}
-                          step={0.05}
-                          value={clip.transform.scale}
-                          onChange={(e) => updateClipTransform(clip.id, { scale: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{Math.round(clip.transform.scale * 100)}%</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Opacidad</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={clip.transform.opacity}
-                          onChange={(e) => updateClipTransform(clip.id, { opacity: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{Math.round(clip.transform.opacity * 100)}%</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Rotación</span>
-                        <input
-                          type="range"
-                          min={-180}
-                          max={180}
-                          step={1}
-                          value={clip.transform.rotation}
-                          onChange={(e) => updateClipTransform(clip.id, { rotation: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{clip.transform.rotation}°</span>
-                      </label>
+                      <h3 className="tl-section-title">Movimiento y Keyframes ◆</h3>
+                      {(
+                        [
+                          { prop: 'x' as KeyframeableProp, label: 'Pos X', min: -600, max: 600, step: 1, val: clip.transform.x, fmt: `${clip.transform.x}px` },
+                          { prop: 'y' as KeyframeableProp, label: 'Pos Y', min: -600, max: 600, step: 1, val: clip.transform.y, fmt: `${clip.transform.y}px` },
+                          { prop: 'scale' as KeyframeableProp, label: 'Escala', min: 0.1, max: 3, step: 0.05, val: clip.transform.scale, fmt: `${Math.round(clip.transform.scale * 100)}%` },
+                          { prop: 'opacity' as KeyframeableProp, label: 'Opacidad', min: 0, max: 1, step: 0.02, val: clip.transform.opacity, fmt: `${Math.round(clip.transform.opacity * 100)}%` },
+                          { prop: 'rotation' as KeyframeableProp, label: 'Rotación', min: -180, max: 180, step: 1, val: clip.transform.rotation, fmt: `${clip.transform.rotation}°` },
+                        ]
+                      ).map((row) => (
+                        <div key={row.prop} className="tl-field-kf">
+                          <button
+                            type="button"
+                            className={`tl-kf-btn ${keyframeCount(row.prop) > 0 ? 'has-kf' : ''}`}
+                            title={`Añadir keyframe en ${row.label} (${keyframeCount(row.prop)})`}
+                            onClick={() => addKeyframeNow(row.prop, row.val)}
+                          >
+                            ◆
+                          </button>
+                          <span>{row.label}</span>
+                          <input
+                            type="range"
+                            min={row.min}
+                            max={row.max}
+                            step={row.step}
+                            value={row.val}
+                            onChange={(e) => updateClipTransform(clip.id, { [row.prop]: Number(e.target.value) })}
+                          />
+                          <span className="tl-field-val">{row.fmt}</span>
+                        </div>
+                      ))}
+
+                      <div className="tl-field" style={{ marginTop: 6 }}>
+                        <span>Curva</span>
+                        <select className="tl-select" style={{ gridColumn: 'span 2' }} value={easing} onChange={(e) => setEasing(e.target.value as EasingType)}>
+                          <option value="linear">Linear</option>
+                          <option value="ease-in-out">Ease In/Out</option>
+                          <option value="ease-in">Ease In</option>
+                          <option value="ease-out">Ease Out</option>
+                          <option value="hold">Hold (salto)</option>
+                          <option value="cubic-bezier">Cubic Bézier</option>
+                        </select>
+                      </div>
+
+                      {easing === 'cubic-bezier' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginBottom: 6 }}>
+                          {(['x1', 'y1', 'x2', 'y2'] as const).map((lbl, idx) => (
+                            <label key={lbl} style={{ fontSize: 10, color: 'var(--gris)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                              {lbl}
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                value={bezier[idx]}
+                                onChange={(e) => {
+                                  const next: [number, number, number, number] = [...bezier];
+                                  next[idx] = Number(e.target.value);
+                                  setBezier(next);
+                                }}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+
+                      <BezierCurveGraph easing={easing} bezier={bezier} />
+
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
+                        {ANIMATION_PRESETS.map((p) => (
+                          <button key={p.id} type="button" className="tl-mini-btn" onClick={() => applyClipAnimationPreset(clip.id, p.id)}>
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {Object.entries(clip.keyframes ?? {}).some(([, arr]) => (arr?.length ?? 0) > 0) && (
+                        <div style={{ marginTop: 8, fontSize: 10, color: 'var(--gris)' }}>
+                          {(Object.entries(clip.keyframes ?? {}) as [KeyframeableProp, NonNullable<typeof clip.keyframes.x>][]).map(
+                            ([prop, list]) =>
+                              list.map((kf) => (
+                                <div key={kf.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
+                                  <span>
+                                    <strong style={{ color: 'var(--oro)' }}>◆ {prop}</strong> @ {kf.timeSec.toFixed(2)}s = {kf.value.toFixed(2)} ({kf.easing})
+                                  </span>
+                                  <button type="button" className="tl-mini-btn" onClick={() => removeClipKeyframe(clip.id, prop, kf.id)}>
+                                    ×
+                                  </button>
+                                </div>
+                              ))
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="tl-section">
-                      <h3 className="tl-section-title">Color básico</h3>
+                      <h3 className="tl-section-title">Transiciones (Entrada / Salida)</h3>
                       <label className="tl-field">
-                        <span>Exposición</span>
-                        <input
-                          type="range"
-                          min={-0.6}
-                          max={0.6}
-                          step={0.02}
-                          value={clip.color.exposure}
-                          onChange={(e) => updateClipColor(clip.id, { exposure: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{clip.color.exposure.toFixed(2)}</span>
+                        <span>Entrada</span>
+                        <select
+                          className="tl-select"
+                          style={{ gridColumn: 'span 2' }}
+                          value={clip.transitionIn.type}
+                          onChange={(e) => updateClipTransition(clip.id, 'in', { type: e.target.value as VideoTransitionType })}
+                        >
+                          {TRANSITION_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      {clip.transitionIn.type !== 'none' && (
+                        <label className="tl-field">
+                          <span>Dur. In</span>
+                          <input type="range" min={0.1} max={2.5} step={0.1} value={clip.transitionIn.durationSec} onChange={(e) => updateClipTransition(clip.id, 'in', { durationSec: Number(e.target.value) })} />
+                          <span className="tl-field-val">{clip.transitionIn.durationSec.toFixed(1)}s</span>
+                        </label>
+                      )}
+                      <label className="tl-field">
+                        <span>Salida</span>
+                        <select
+                          className="tl-select"
+                          style={{ gridColumn: 'span 2' }}
+                          value={clip.transitionOut.type}
+                          onChange={(e) => updateClipTransition(clip.id, 'out', { type: e.target.value as VideoTransitionType })}
+                        >
+                          {TRANSITION_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      {clip.transitionOut.type !== 'none' && (
+                        <label className="tl-field">
+                          <span>Dur. Out</span>
+                          <input type="range" min={0.1} max={2.5} step={0.1} value={clip.transitionOut.durationSec} onChange={(e) => updateClipTransition(clip.id, 'out', { durationSec: Number(e.target.value) })} />
+                          <span className="tl-field-val">{clip.transitionOut.durationSec.toFixed(1)}s</span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="tl-section">
+                      <h3 className="tl-section-title">Efectos visuales y Pixel Art</h3>
+                      <label className="tl-field">
+                        <span>Fusión</span>
+                        <select className="tl-select" style={{ gridColumn: 'span 2' }} value={clip.effects.blendMode} onChange={(e) => updateClipEffects(clip.id, { blendMode: e.target.value as BlendMode })}>
+                          <option value="normal">Normal</option>
+                          <option value="screen">Screen (Trama)</option>
+                          <option value="multiply">Multiply (Multiplicar)</option>
+                          <option value="overlay">Overlay (Superponer)</option>
+                        </select>
                       </label>
                       <label className="tl-field">
-                        <span>Contraste</span>
-                        <input
-                          type="range"
-                          min={0.2}
-                          max={2}
-                          step={0.05}
-                          value={clip.color.contrast}
-                          onChange={(e) => updateClipColor(clip.id, { contrast: Number(e.target.value) })}
-                        />
-                        <span className="tl-field-val">{clip.color.contrast.toFixed(2)}</span>
+                        <span>Blur</span>
+                        <input type="range" min={0} max={24} step={0.5} value={clip.effects.blurPx} onChange={(e) => updateClipEffects(clip.id, { blurPx: Number(e.target.value) })} />
+                        <span className="tl-field-val">{clip.effects.blurPx}px</span>
                       </label>
                       <label className="tl-field">
-                        <span>Saturación</span>
+                        <span>Nitidez</span>
+                        <input type="range" min={0} max={2} step={0.1} value={clip.effects.sharpen} onChange={(e) => updateClipEffects(clip.id, { sharpen: Number(e.target.value) })} />
+                        <span className="tl-field-val">{clip.effects.sharpen.toFixed(1)}</span>
+                      </label>
+                      <label className="tl-field">
+                        <span>Viñeta</span>
+                        <input type="range" min={0} max={1} step={0.05} value={clip.effects.vignette} onChange={(e) => updateClipEffects(clip.id, { vignette: Number(e.target.value) })} />
+                        <span className="tl-field-val">{Math.round(clip.effects.vignette * 100)}%</span>
+                      </label>
+                      <label className="tl-field">
+                        <span>RGB Shift</span>
+                        <input type="range" min={0} max={16} step={1} value={clip.effects.chromaticAberration} onChange={(e) => updateClipEffects(clip.id, { chromaticAberration: Number(e.target.value) })} />
+                        <span className="tl-field-val">{clip.effects.chromaticAberration}px</span>
+                      </label>
+
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
                         <input
-                          type="range"
-                          min={0}
-                          max={2}
-                          step={0.05}
-                          value={clip.color.saturation}
-                          onChange={(e) => updateClipColor(clip.id, { saturation: Number(e.target.value) })}
+                          type="checkbox"
+                          checked={clip.effects.pixelArt.enabled}
+                          onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, enabled: e.target.checked } })}
                         />
-                        <span className="tl-field-val">{clip.color.saturation.toFixed(2)}</span>
+                        <strong style={{ color: 'var(--cian)' }}>Pixel Art Dialéktico</strong>
+                      </label>
+                      {clip.effects.pixelArt.enabled && (
+                        <>
+                          <label className="tl-field">
+                            <span>Ancho px</span>
+                            <input type="range" min={180} max={640} step={20} value={clip.effects.pixelArt.targetWidth} onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, targetWidth: Number(e.target.value) } })} />
+                            <span className="tl-field-val">{clip.effects.pixelArt.targetWidth}</span>
+                          </label>
+                          <label className="tl-field">
+                            <span>Niveles</span>
+                            <input type="range" min={4} max={24} step={1} value={clip.effects.pixelArt.colorLevels} onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, colorLevels: Number(e.target.value) } })} />
+                            <span className="tl-field-val">{clip.effects.pixelArt.colorLevels}</span>
+                          </label>
+                        </>
+                      )}
+
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={clip.effects.chromaKey.enabled}
+                          onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, enabled: e.target.checked } })}
+                        />
+                        Chroma Key clásico (pantalla verde)
+                      </label>
+                      {clip.effects.chromaKey.enabled && (
+                        <>
+                          <label className="tl-field">
+                            <span>Color</span>
+                            <input type="color" value={clip.effects.chromaKey.color} onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, color: e.target.value } })} />
+                            <span className="tl-field-val">{clip.effects.chromaKey.color}</span>
+                          </label>
+                          <label className="tl-field">
+                            <span>Similitud</span>
+                            <input type="range" min={0.05} max={0.5} step={0.02} value={clip.effects.chromaKey.similarity} onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, similarity: Number(e.target.value) } })} />
+                            <span className="tl-field-val">{clip.effects.chromaKey.similarity.toFixed(2)}</span>
+                          </label>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="tl-section">
+                      <h3 className="tl-section-title">Recorte (Crop) y Velocidad</h3>
+                      <label className="tl-field">
+                        <span>Arriba</span>
+                        <input type="range" min={0} max={40} value={clip.effects.crop.top} onChange={(e) => updateClipEffects(clip.id, { crop: { ...clip.effects.crop, top: Number(e.target.value) } })} />
+                        <span className="tl-field-val">{clip.effects.crop.top}%</span>
+                      </label>
+                      <label className="tl-field">
+                        <span>Abajo</span>
+                        <input type="range" min={0} max={40} value={clip.effects.crop.bottom} onChange={(e) => updateClipEffects(clip.id, { crop: { ...clip.effects.crop, bottom: Number(e.target.value) } })} />
+                        <span className="tl-field-val">{clip.effects.crop.bottom}%</span>
+                      </label>
+                      <label className="tl-field">
+                        <span>Velocidad</span>
+                        <input type="range" min={0.25} max={4} step={0.25} value={clip.speed} onChange={(e) => updateClipSpeed(clip.id, Number(e.target.value))} />
+                        <span className="tl-field-val">{clip.speed}x</span>
                       </label>
                     </div>
                   </>
                 )}
+              </>
+            )}
+          </>
+        )}
 
-                {clip.kind === 'audio' && (
-                  <div className="tl-section">
-                    <h3 className="tl-section-title">Audio</h3>
-                    <label className="tl-field">
-                      <span>Volumen</span>
+        {tab === 'color' && (
+          <>
+            {!videoClip ? (
+              <p style={{ color: 'var(--gris)' }}>Selecciona un clip de video para graduar color y aplicar LUTs `.cube`.</p>
+            ) : (
+              <>
+                <AleacorHistogram
+                  exposure={videoClip.color.exposure}
+                  contrast={videoClip.color.contrast}
+                  saturation={videoClip.color.saturation}
+                />
+
+                <div className="tl-section" style={{ marginTop: 10 }}>
+                  <h3 className="tl-section-title">Lumetri básico</h3>
+                  {(
+                    [
+                      { key: 'exposure', label: 'Exposición', min: -0.6, max: 0.6, step: 0.02, val: videoClip.color.exposure },
+                      { key: 'contrast', label: 'Contraste', min: 0.2, max: 2, step: 0.05, val: videoClip.color.contrast },
+                      { key: 'saturation', label: 'Saturación', min: 0, max: 2, step: 0.05, val: videoClip.color.saturation },
+                      { key: 'temperature', label: 'Temp.', min: -1, max: 1, step: 0.05, val: videoClip.color.temperature },
+                      { key: 'tint', label: 'Tinte', min: -1, max: 1, step: 0.05, val: videoClip.color.tint },
+                      { key: 'highlights', label: 'Altas luces', min: -1, max: 1, step: 0.05, val: videoClip.color.highlights },
+                      { key: 'shadows', label: 'Sombras', min: -1, max: 1, step: 0.05, val: videoClip.color.shadows },
+                    ] as const
+                  ).map((row) => (
+                    <label key={row.key} className="tl-field">
+                      <span>{row.label}</span>
                       <input
                         type="range"
-                        min={-36}
-                        max={12}
-                        step={0.5}
-                        value={clip.audio.volumeDb}
-                        onChange={(e) => updateClipAudio(clip.id, { volumeDb: Number(e.target.value) })}
+                        min={row.min}
+                        max={row.max}
+                        step={row.step}
+                        value={row.val}
+                        onChange={(e) => updateClipColor(videoClip.id, { [row.key]: Number(e.target.value) })}
                       />
-                      <span className="tl-field-val">{clip.audio.volumeDb.toFixed(1)} dB</span>
+                      <span className="tl-field-val">{row.val.toFixed(2)}</span>
                     </label>
-                    <label className="tl-field">
-                      <span>Paneo</span>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.05}
-                        value={clip.audio.pan}
-                        onChange={(e) => updateClipAudio(clip.id, { pan: Number(e.target.value) })}
-                      />
-                      <span className="tl-field-val">{clip.audio.pan.toFixed(2)}</span>
-                    </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
-                      <input
-                        type="checkbox"
-                        checked={clip.audio.muted}
-                        onChange={(e) => updateClipAudio(clip.id, { muted: e.target.checked })}
-                      />
-                      Silenciar este clip
-                    </label>
-                  </div>
-                )}
+                  ))}
+                </div>
 
                 <div className="tl-section">
-                  <h3 className="tl-section-title">Tiempo</h3>
-                  <label className="tl-field">
-                    <span>Velocidad</span>
-                    <input
-                      type="range"
-                      min={0.25}
-                      max={4}
-                      step={0.25}
-                      value={clip.speed}
-                      onChange={(e) => updateClipSpeed(clip.id, Number(e.target.value))}
-                    />
-                    <span className="tl-field-val">{clip.speed}x</span>
-                  </label>
+                  <h3 className="tl-section-title">LUTs 3D (.cube)</h3>
+                  <select
+                    className="tl-select"
+                    style={{ width: '100%', marginBottom: 6 }}
+                    value={videoClip.color.lutId ?? ''}
+                    onChange={(e) => updateClipColor(videoClip.id, { lutId: e.target.value || null })}
+                  >
+                    <option value="">Sin LUT</option>
+                    {luts.map((lut) => (
+                      <option key={lut.id} value={lut.id}>
+                        {lut.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className="dk-btn-ghost" style={{ width: '100%' }} onClick={() => lutInputRef.current?.click()}>
+                    + Subir LUT .cube personalizada
+                  </button>
+                  <input
+                    ref={lutInputRef}
+                    type="file"
+                    accept=".cube"
+                    hidden
+                    onChange={(e) => {
+                      void handleUploadLut(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
                 </div>
               </>
+            )}
+          </>
+        )}
+
+        {tab === 'audio' && (
+          <>
+            <div className="tl-section">
+              <h3 className="tl-section-title">Mezclador de pistas</h3>
+              {audioTracks.map((t) => (
+                <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <span style={{ width: 28, fontFamily: 'var(--font-pixel)', color: 'var(--verde)' }}>{t.name}</span>
+                  <VuMeter db={t.muted ? -60 : 0} muted={t.muted} />
+                  <button type="button" className={`tl-mini-btn ${t.muted ? 'active-mute' : ''}`} onClick={() => toggleTrackFlag(t.id, 'muted')}>
+                    M
+                  </button>
+                  <button type="button" className={`tl-mini-btn ${t.solo ? 'active' : ''}`} onClick={() => toggleTrackFlag(t.id, 'solo')}>
+                    S
+                  </button>
+                </div>
+              ))}
+
+              <label className="tl-field" style={{ marginTop: 8 }}>
+                <span>Master</span>
+                <input
+                  type="range"
+                  min={-24}
+                  max={12}
+                  step={0.5}
+                  value={project.audioMaster?.volumeDb ?? 0}
+                  onChange={(e) => updateAudioMaster({ volumeDb: Number(e.target.value) })}
+                />
+                <span className="tl-field-val">{(project.audioMaster?.volumeDb ?? 0).toFixed(1)} dB</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={project.audioMaster?.normalizeLufs ?? false}
+                  onChange={(e) => updateAudioMaster({ normalizeLufs: e.target.checked })}
+                />
+                Normalizar mezcla ({project.audioMaster?.targetLufs ?? -14} LUFS · YouTube/Reels)
+              </label>
+            </div>
+
+            {clip && clip.kind === 'audio' ? (
+              <div className="tl-section">
+                <h3 className="tl-section-title">Clip: {clip.name}</h3>
+                <div className="tl-field-kf">
+                  <button
+                    type="button"
+                    className={`tl-kf-btn ${keyframeCount('volumeDb') > 0 ? 'has-kf' : ''}`}
+                    title="Keyframe de volumen"
+                    onClick={() => addKeyframeNow('volumeDb', clip.audio.volumeDb)}
+                  >
+                    ◆
+                  </button>
+                  <span>Volumen</span>
+                  <input type="range" min={-36} max={12} step={0.5} value={clip.audio.volumeDb} onChange={(e) => updateClipAudio(clip.id, { volumeDb: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.volumeDb.toFixed(1)} dB</span>
+                </div>
+                <label className="tl-field">
+                  <span>Fade In</span>
+                  <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeInSec} onChange={(e) => updateClipAudio(clip.id, { fadeInSec: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.fadeInSec.toFixed(1)}s</span>
+                </label>
+                <label className="tl-field">
+                  <span>Fade Out</span>
+                  <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeOutSec} onChange={(e) => updateClipAudio(clip.id, { fadeOutSec: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.fadeOutSec.toFixed(1)}s</span>
+                </label>
+                <label className="tl-field">
+                  <span>Curva</span>
+                  <select className="tl-select" style={{ gridColumn: 'span 2' }} value={clip.audio.fadeCurve} onChange={(e) => updateClipAudio(clip.id, { fadeCurve: e.target.value as AudioFadeCurve })}>
+                    <option value="qsin">Constant Power (qsin)</option>
+                    <option value="exp">Exponential Fade (exp)</option>
+                    <option value="tri">Linear (tri)</option>
+                  </select>
+                </label>
+
+                <h3 className="tl-section-title" style={{ marginTop: 8 }}>EQ 3 Bandas & Dinámica</h3>
+                <label className="tl-field">
+                  <span>Graves</span>
+                  <input type="range" min={-12} max={12} step={0.5} value={clip.audio.eqLowDb} onChange={(e) => updateClipAudio(clip.id, { eqLowDb: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.eqLowDb.toFixed(1)} dB</span>
+                </label>
+                <label className="tl-field">
+                  <span>Medios</span>
+                  <input type="range" min={-12} max={12} step={0.5} value={clip.audio.eqMidDb} onChange={(e) => updateClipAudio(clip.id, { eqMidDb: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.eqMidDb.toFixed(1)} dB</span>
+                </label>
+                <label className="tl-field">
+                  <span>Agudos</span>
+                  <input type="range" min={-12} max={12} step={0.5} value={clip.audio.eqHighDb} onChange={(e) => updateClipAudio(clip.id, { eqHighDb: Number(e.target.value) })} />
+                  <span className="tl-field-val">{clip.audio.eqHighDb.toFixed(1)} dB</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
+                  <input type="checkbox" checked={clip.audio.compressor} onChange={(e) => updateClipAudio(clip.id, { compressor: e.target.checked })} />
+                  Compresor de voz (-18 dB · 3:1)
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: 12 }}>
+                  <input type="checkbox" checked={clip.audio.denoise} onChange={(e) => updateClipAudio(clip.id, { denoise: e.target.checked })} />
+                  Reducción de ruido de voz (`afftdn`)
+                </label>
+              </div>
+            ) : (
+              <p style={{ color: 'var(--gris)', fontSize: 12 }}>Selecciona un clip de audio (verde) en el timeline para ajustar EQ, fades, compresor y limpieza de voz.</p>
             )}
           </>
         )}
@@ -470,12 +847,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
               </h3>
               <label className="tl-field">
                 <span>Modelo</span>
-                <select
-                  className="tl-select"
-                  style={{ gridColumn: 'span 2' }}
-                  value={whisperModel}
-                  onChange={(e) => setWhisperModel(e.target.value as typeof whisperModel)}
-                >
+                <select className="tl-select" style={{ gridColumn: 'span 2' }} value={whisperModel} onChange={(e) => setWhisperModel(e.target.value as typeof whisperModel)}>
                   <option value="tiny">tiny (ultra rápido)</option>
                   <option value="base">base</option>
                   <option value="small">small (recomendado)</option>
@@ -485,12 +857,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
               </label>
               <label className="tl-field">
                 <span>Idioma</span>
-                <select
-                  className="tl-select"
-                  style={{ gridColumn: 'span 2' }}
-                  value={whisperLang}
-                  onChange={(e) => setWhisperLang(e.target.value)}
-                >
+                <select className="tl-select" style={{ gridColumn: 'span 2' }} value={whisperLang} onChange={(e) => setWhisperLang(e.target.value)}>
                   <option value="es">Español</option>
                   <option value="en">Inglés</option>
                   <option value="auto">Detectar automático</option>
@@ -536,13 +903,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
                 </div>
               )}
 
-              <button
-                type="button"
-                className="dk-btn-ghost"
-                style={{ width: '100%', marginTop: 6 }}
-                disabled={cuttingSilences || !clip}
-                onClick={() => void handleCutSilences()}
-              >
+              <button type="button" className="dk-btn-ghost" style={{ width: '100%', marginTop: 6 }} disabled={cuttingSilences || !clip} onClick={() => void handleCutSilences()}>
                 {cuttingSilences ? 'Analizando silencios...' : 'Cortar silencios automáticamente'}
               </button>
             </div>
@@ -551,12 +912,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
               <h3 className="tl-section-title">Estilo Dialéktico</h3>
               <label className="tl-field">
                 <span>Preset</span>
-                <select
-                  className="tl-select"
-                  style={{ gridColumn: 'span 2' }}
-                  value={project.subtitleStyle.preset}
-                  onChange={(e) => updateSubtitleStyle({ preset: e.target.value as SubtitlePreset })}
-                >
+                <select className="tl-select" style={{ gridColumn: 'span 2' }} value={project.subtitleStyle.preset} onChange={(e) => updateSubtitleStyle({ preset: e.target.value as SubtitlePreset })}>
                   <option value="dialektico-classic">Clásico (Rubik + caja Noche)</option>
                   <option value="dialektico-karaoke">Karaoke palabra por palabra</option>
                   <option value="dialektico-pixel">Pixel art (Determination)</option>
@@ -564,12 +920,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
               </label>
               <label className="tl-field">
                 <span>Posición</span>
-                <select
-                  className="tl-select"
-                  style={{ gridColumn: 'span 2' }}
-                  value={project.subtitleStyle.position}
-                  onChange={(e) => updateSubtitleStyle({ position: e.target.value as 'bottom' | 'center' | 'top' })}
-                >
+                <select className="tl-select" style={{ gridColumn: 'span 2' }} value={project.subtitleStyle.position} onChange={(e) => updateSubtitleStyle({ position: e.target.value as 'bottom' | 'center' | 'top' })}>
                   <option value="bottom">Abajo</option>
                   <option value="center">Centro</option>
                   <option value="top">Arriba</option>
@@ -577,40 +928,22 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
               </label>
               <label className="tl-field">
                 <span>Tamaño</span>
-                <input
-                  type="range"
-                  min={24}
-                  max={84}
-                  value={project.subtitleStyle.fontSize}
-                  onChange={(e) => updateSubtitleStyle({ fontSize: Number(e.target.value) })}
-                />
+                <input type="range" min={24} max={84} value={project.subtitleStyle.fontSize} onChange={(e) => updateSubtitleStyle({ fontSize: Number(e.target.value) })} />
                 <span className="tl-field-val">{project.subtitleStyle.fontSize}px</span>
               </label>
               <label className="tl-field">
                 <span>Resaltado</span>
-                <select
-                  className="tl-select"
-                  style={{ gridColumn: 'span 2' }}
-                  value={project.subtitleStyle.highlightColor}
-                  onChange={(e) => updateSubtitleStyle({ highlightColor: e.target.value as SubtitleHighlightColor })}
-                >
+                <select className="tl-select" style={{ gridColumn: 'span 2' }} value={project.subtitleStyle.highlightColor} onChange={(e) => updateSubtitleStyle({ highlightColor: e.target.value as SubtitleHighlightColor })}>
                   <option value="#3FE0D0">Cian Arcano (#3FE0D0)</option>
                   <option value="#E8B04B">Oro Moneda (#E8B04B)</option>
                   <option value="#FF66CC">Rosa Mmerf (#FF66CC)</option>
                   <option value="#5CCB5F">Verde Poción (#5CCB5F)</option>
                 </select>
               </label>
-
               <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => void handleExportSubtitles('srt')}>
-                  Export .SRT
-                </button>
-                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => void handleExportSubtitles('ass')}>
-                  Export .ASS
-                </button>
-                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => srtInputRef.current?.click()}>
-                  Import .SRT
-                </button>
+                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => void handleExportSubtitles('srt')}>Export .SRT</button>
+                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => void handleExportSubtitles('ass')}>Export .ASS</button>
+                <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} onClick={() => srtInputRef.current?.click()}>Import .SRT</button>
                 <input
                   ref={srtInputRef}
                   type="file"
@@ -629,30 +962,17 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
 
             <div style={{ marginTop: 10 }}>
               {project.subtitleCues.length === 0 ? (
-                <p style={{ color: 'var(--gris)', fontSize: 12 }}>
-                  Aún no hay subtítulos. Pulsa «Generar subtítulos» para transcribir con faster-whisper local.
-                </p>
+                <p style={{ color: 'var(--gris)', fontSize: 12 }}>Aún no hay subtítulos.</p>
               ) : (
                 project.subtitleCues.map((cue) => (
                   <div key={cue.id} className="tl-subtitle-row">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--oro)' }}>
-                      <button
-                        type="button"
-                        className="tl-mini-btn"
-                        style={{ color: 'var(--oro)', borderColor: 'transparent' }}
-                        onClick={() => setPlayheadSec(cue.startSec)}
-                      >
+                      <button type="button" className="tl-mini-btn" style={{ color: 'var(--oro)', borderColor: 'transparent' }} onClick={() => setPlayheadSec(cue.startSec)}>
                         {cue.startSec.toFixed(2)}s → {cue.endSec.toFixed(2)}s
                       </button>
-                      <button type="button" className="tl-mini-btn" onClick={() => deleteSubtitleCue(cue.id)}>
-                        ×
-                      </button>
+                      <button type="button" className="tl-mini-btn" onClick={() => deleteSubtitleCue(cue.id)}>×</button>
                     </div>
-                    <textarea
-                      rows={2}
-                      value={cue.text}
-                      onChange={(e) => updateSubtitleCue(cue.id, { text: e.target.value })}
-                    />
+                    <textarea rows={2} value={cue.text} onChange={(e) => updateSubtitleCue(cue.id, { text: e.target.value })} />
                   </div>
                 ))
               )}
@@ -662,9 +982,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
 
         {tab === 'matting' && (
           <>
-            <h3 className="tl-section-title" style={{ color: 'var(--rosa)' }}>
-              Recorte IA · Sin pantalla verde
-            </h3>
+            <h3 className="tl-section-title" style={{ color: 'var(--rosa)' }}>Recorte IA · Sin pantalla verde</h3>
             <p style={{ fontSize: 11, color: 'var(--gris)', margin: '0 0 8px' }}>
               Motor activo: <strong style={{ color: 'var(--cian)' }}>{health?.capabilities.mattingProvider ?? 'offline'}</strong>
               {health?.capabilities.rvmModelCached ? ' · RVM en caché' : ''}
@@ -675,23 +993,13 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
             ) : (
               <>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={videoClip.matting.enabled}
-                    disabled={!videoClip.matting.alphaUrl}
-                    onChange={(e) => updateClipMatting(videoClip.id, { enabled: e.target.checked })}
-                  />
+                  <input type="checkbox" checked={videoClip.matting.enabled} disabled={!videoClip.matting.alphaUrl} onChange={(e) => updateClipMatting(videoClip.id, { enabled: e.target.checked })} />
                   Activar máscara IA en «{videoClip.name}»
                 </label>
 
                 <label className="tl-field">
                   <span>Modo</span>
-                  <select
-                    className="tl-select"
-                    style={{ gridColumn: 'span 2' }}
-                    value={videoClip.matting.mode}
-                    onChange={(e) => updateClipMatting(videoClip.id, { mode: e.target.value as MattingMode })}
-                  >
+                  <select className="tl-select" style={{ gridColumn: 'span 2' }} value={videoClip.matting.mode} onChange={(e) => updateClipMatting(videoClip.id, { mode: e.target.value as MattingMode })}>
                     <option value="fast_rvm">Rápido (RobustVideoMatting ONNX)</option>
                     <option value="quality_birefnet">Alta precisión (BiRefNet Lite)</option>
                   </select>
@@ -699,12 +1007,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
 
                 <label className="tl-field">
                   <span>Fondo</span>
-                  <select
-                    className="tl-select"
-                    style={{ gridColumn: 'span 2' }}
-                    value={videoClip.matting.backgroundMode}
-                    onChange={(e) => updateClipMatting(videoClip.id, { backgroundMode: e.target.value as MattingBgMode })}
-                  >
+                  <select className="tl-select" style={{ gridColumn: 'span 2' }} value={videoClip.matting.backgroundMode} onChange={(e) => updateClipMatting(videoClip.id, { backgroundMode: e.target.value as MattingBgMode })}>
                     <option value="transparent">Transparente (ver pista inferior)</option>
                     <option value="blur">Desenfoque de fondo</option>
                     <option value="color">Color sólido</option>
@@ -714,13 +1017,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
                 {videoClip.matting.backgroundMode === 'blur' && (
                   <label className="tl-field">
                     <span>Blur</span>
-                    <input
-                      type="range"
-                      min={2}
-                      max={40}
-                      value={videoClip.matting.blurStrength}
-                      onChange={(e) => updateClipMatting(videoClip.id, { blurStrength: Number(e.target.value) })}
-                    />
+                    <input type="range" min={2} max={40} value={videoClip.matting.blurStrength} onChange={(e) => updateClipMatting(videoClip.id, { blurStrength: Number(e.target.value) })} />
                     <span className="tl-field-val">{videoClip.matting.blurStrength}px</span>
                   </label>
                 )}
@@ -728,47 +1025,24 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
                 {videoClip.matting.backgroundMode === 'color' && (
                   <label className="tl-field">
                     <span>Color</span>
-                    <input
-                      type="color"
-                      value={videoClip.matting.backgroundColor}
-                      onChange={(e) => updateClipMatting(videoClip.id, { backgroundColor: e.target.value })}
-                    />
+                    <input type="color" value={videoClip.matting.backgroundColor} onChange={(e) => updateClipMatting(videoClip.id, { backgroundColor: e.target.value })} />
                     <span className="tl-field-val">{videoClip.matting.backgroundColor}</span>
                   </label>
                 )}
 
                 <label className="tl-field">
                   <span>Feather</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={20}
-                    value={videoClip.matting.featherPx}
-                    onChange={(e) => updateClipMatting(videoClip.id, { featherPx: Number(e.target.value) })}
-                  />
+                  <input type="range" min={0} max={20} value={videoClip.matting.featherPx} onChange={(e) => updateClipMatting(videoClip.id, { featherPx: Number(e.target.value) })} />
                   <span className="tl-field-val">{videoClip.matting.featherPx}px</span>
                 </label>
                 <label className="tl-field">
                   <span>Choke</span>
-                  <input
-                    type="range"
-                    min={-1}
-                    max={1}
-                    step={0.05}
-                    value={videoClip.matting.choke}
-                    onChange={(e) => updateClipMatting(videoClip.id, { choke: Number(e.target.value) })}
-                  />
+                  <input type="range" min={-1} max={1} step={0.05} value={videoClip.matting.choke} onChange={(e) => updateClipMatting(videoClip.id, { choke: Number(e.target.value) })} />
                   <span className="tl-field-val">{videoClip.matting.choke.toFixed(2)}</span>
                 </label>
 
                 <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-                  <button
-                    type="button"
-                    className="dk-btn-ghost"
-                    style={{ flex: 1 }}
-                    disabled={previewLoading}
-                    onClick={() => void handlePreviewMattingFrame()}
-                  >
+                  <button type="button" className="dk-btn-ghost" style={{ flex: 1 }} disabled={previewLoading} onClick={() => void handlePreviewMattingFrame()}>
                     {previewLoading ? 'Probando...' : 'Probar cuadro'}
                   </button>
                   <button
@@ -778,9 +1052,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
                     disabled={matteJob !== null && !['completed', 'failed'].includes(matteJob.status)}
                     onClick={() => void handleProcessFullMatting()}
                   >
-                    {matteJob && !['completed', 'failed'].includes(matteJob.status)
-                      ? `${Math.round(matteJob.progress * 100)}%`
-                      : 'Procesar clip'}
+                    {matteJob && !['completed', 'failed'].includes(matteJob.status) ? `${Math.round(matteJob.progress * 100)}%` : 'Procesar clip'}
                   </button>
                 </div>
 
@@ -790,10 +1062,7 @@ export function InspectorPanel({ health }: InspectorPanelProps) {
                       {matteJob.status} · {matteJob.framesProcessed}/{matteJob.totalFrames} cuadros
                     </div>
                     <div className="tl-progress-track">
-                      <div
-                        className="tl-progress-fill"
-                        style={{ width: `${Math.round(matteJob.progress * 100)}%`, background: 'var(--rosa)' }}
-                      />
+                      <div className="tl-progress-fill" style={{ width: `${Math.round(matteJob.progress * 100)}%`, background: 'var(--rosa)' }} />
                     </div>
                   </div>
                 )}

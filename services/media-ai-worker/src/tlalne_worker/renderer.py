@@ -10,9 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .luts import get_lut_path
 from .matting import get_matte_file
 from .media import EXPORT_DIR, detect_gpu_and_encoders, find_binary, load_asset_meta
-from .models import ExportRequest, TimelineClip, TlalneProject
+from .models import ExportRequest, Keyframe, TimelineClip, TlalneProject
 from .subtitles import generate_ass
 
 
@@ -62,8 +63,42 @@ def _resolve_asset_path(project: TlalneProject, asset_id: str) -> Path:
 
 
 def _escape_ffmpeg_filter_path(path: Path) -> str:
-    """Escapa rutas de Windows para el filtro ass=filename='...' de FFmpeg."""
+    """Escapa rutas de Windows para filtros ass=/lut3d= de FFmpeg."""
     return str(path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+def _build_keyframe_expr(kfs: list[Keyframe], start_sec: float, fallback: float) -> str:
+    """Genera una expresión FFmpeg lineal por tramos en función de t (tiempo global del timeline)."""
+    if not kfs:
+        return f"{fallback:.3f}"
+    ordered = sorted(kfs, key=lambda k: k.timeSec)
+    if len(ordered) == 1:
+        return f"{ordered[0].value:.3f}"
+
+    # Construir de derecha a izquierda: if(lt(t, t0), v0, if(lt(t, t1), interp, ...))
+    expr = f"{ordered[-1].value:.3f}"
+    for i in range(len(ordered) - 2, -1, -1):
+        k0 = ordered[i]
+        k1 = ordered[i + 1]
+        t0 = start_sec + k0.timeSec
+        t1 = start_sec + k1.timeSec
+        dt = max(0.001, t1 - t0)
+        if k0.easing == "hold":
+            seg_expr = f"{k0.value:.3f}"
+        else:
+            dv = k1.value - k0.value
+            seg_expr = f"({k0.value:.3f}+{dv:.3f}*(t-{t0:.3f})/{dt:.3f})"
+        expr = f"if(lt(t\\,{t1:.3f})\\,{seg_expr}\\,{expr})"
+
+    t_first = start_sec + ordered[0].timeSec
+    return f"if(lt(t\\,{t_first:.3f})\\,{ordered[0].value:.3f}\\,{expr})"
+
+
+def _build_chroma_key_filter(hex_color: str, similarity: float, blend: float) -> str:
+    clean = hex_color.lstrip("#")
+    if len(clean) != 6:
+        clean = "00FF00"
+    return f"chromakey=0x{clean}:{similarity:.3f}:{blend:.3f}"
 
 
 def build_ffmpeg_command(
@@ -98,7 +133,6 @@ def build_ffmpeg_command(
                 continue
             audio_clips.append(clip)
 
-    # Bottom-to-top track order for video overlays
     video_clips.sort(key=lambda c: (track_map[c.trackId].order, c.startSec))
     audio_clips.sort(key=lambda c: c.startSec)
 
@@ -111,7 +145,6 @@ def build_ffmpeg_command(
     cmd: list[str] = [ffmpeg, "-y", "-nostats", "-progress", "pipe:1"]
     filter_parts: list[str] = []
 
-    # Base Noche canvas for exact timeline duration
     filter_parts.append(
         f"color=c=#0F0912:s={width}x{height}:r={fps:.3f}:d={total_duration:.3f},format=yuv420p[base0]"
     )
@@ -138,11 +171,34 @@ def build_ffmpeg_command(
 
         alpha_file = get_matte_file(clip.matting.matteId, "alpha") if (clip.matting.enabled and clip.matting.matteId) else None
 
-        chain = [
-            f"trim=start={src_in:.3f}:end={src_out:.3f}",
-            f"setpts=(PTS-STARTPTS)/{speed:.4f}+{start:.3f}/TB",
-            f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=decrease",
-        ]
+        chain: list[str] = []
+        # Control de tiempo: Freeze Frame o Trim + Reverse + Speed
+        if clip.freezeFrameSec is not None and clip.kind == "video":
+            ft = max(0.0, clip.freezeFrameSec)
+            chain.append(f"trim=start={ft:.3f}:end={ft + 0.08:.3f}")
+            chain.append("setpts=PTS-STARTPTS")
+            chain.append(f"tpad=stop_mode=clone:stop_duration={clip.durationSec:.3f}")
+            chain.append(f"trim=duration={clip.durationSec:.3f}")
+            chain.append(f"setpts=PTS-STARTPTS+{start:.3f}/TB")
+        else:
+            chain.append(f"trim=start={src_in:.3f}:end={src_out:.3f}")
+            chain.append("setpts=PTS-STARTPTS")
+            if clip.reversed and clip.kind == "video":
+                chain.append("reverse")
+            chain.append(f"setpts=PTS/{speed:.4f}+{start:.3f}/TB")
+
+        # Recorte (Crop)
+        crop = clip.effects.crop
+        if crop.top > 0.01 or crop.bottom > 0.01 or crop.left > 0.01 or crop.right > 0.01:
+            cw_ratio = max(0.1, (100.0 - crop.left - crop.right) / 100.0)
+            ch_ratio = max(0.1, (100.0 - crop.top - crop.bottom) / 100.0)
+            cx_ratio = crop.left / 100.0
+            cy_ratio = crop.top / 100.0
+            chain.append(f"crop=iw*{cw_ratio:.3f}:ih*{ch_ratio:.3f}:iw*{cx_ratio:.3f}:ih*{cy_ratio:.3f}")
+
+        chain.append(f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=decrease")
+
+        # Color tipo Lumetri
         if (
             abs(clip.color.exposure) > 0.001
             or abs(clip.color.contrast - 1.0) > 0.001
@@ -151,11 +207,90 @@ def build_ffmpeg_command(
             chain.append(
                 f"eq=brightness={clip.color.exposure:.3f}:contrast={clip.color.contrast:.3f}:saturation={clip.color.saturation:.3f}"
             )
+
+        if (
+            abs(clip.color.temperature) > 0.001
+            or abs(clip.color.tint) > 0.001
+            or abs(clip.color.highlights) > 0.001
+            or abs(clip.color.shadows) > 0.001
+        ):
+            rs = max(-1.0, min(1.0, clip.color.shadows * 0.3 + clip.color.temperature * 0.25))
+            bs = max(-1.0, min(1.0, clip.color.shadows * 0.3 - clip.color.temperature * 0.25))
+            gs = max(-1.0, min(1.0, clip.color.shadows * 0.25 - clip.color.tint * 0.25))
+            rh = max(-1.0, min(1.0, clip.color.highlights * 0.3 + clip.color.temperature * 0.25))
+            bh = max(-1.0, min(1.0, clip.color.highlights * 0.3 - clip.color.temperature * 0.25))
+            gh = max(-1.0, min(1.0, clip.color.highlights * 0.25 - clip.color.tint * 0.25))
+            chain.append(
+                f"colorbalance=rs={rs:.3f}:gs={gs:.3f}:bs={bs:.3f}:rh={rh:.3f}:gh={gh:.3f}:bh={bh:.3f}"
+            )
+
+        # LUT .cube 3D
+        if clip.color.lutId:
+            lut_path = get_lut_path(clip.color.lutId)
+            if lut_path is not None:
+                chain.append(f"lut3d=file='{_escape_ffmpeg_filter_path(lut_path)}'")
+
+        # Efectos de video (FX)
+        fx = clip.effects
+        if fx.pixelArt.enabled:
+            tw = max(180, min(720, int(fx.pixelArt.targetWidth)))
+            levels = max(4, min(32, int(fx.pixelArt.colorLevels)))
+            step = max(1, int(round(255.0 / (levels - 1))))
+            chain.append(f"scale={tw}:-2:flags=neighbor")
+            chain.append(f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=decrease:flags=neighbor")
+            chain.append(f"lutrgb=r='floor(val/{step})*{step}':g='floor(val/{step})*{step}':b='floor(val/{step})*{step}'")
+
+        if fx.blurPx > 0.1:
+            chain.append(f"gblur=sigma={fx.blurPx:.2f}")
+        if fx.sharpen > 0.05:
+            chain.append(f"unsharp=5:5:{fx.sharpen:.2f}:5:5:0.0")
+        if fx.chromaticAberration > 0.2:
+            shift = int(round(fx.chromaticAberration))
+            chain.append(f"rgbashift=rh={shift}:bh=-{shift}")
+        if fx.vignette > 0.05:
+            angle = max(0.1, min(1.4, fx.vignette * 1.1))
+            chain.append(f"vignette=angle={angle:.3f}")
+        if fx.chromaKey.enabled:
+            chain.append(_build_chroma_key_filter(fx.chromaKey.color, fx.chromaKey.similarity, fx.chromaKey.blend))
+
+        if abs(clip.transform.rotation) > 0.1:
+            rad = clip.transform.rotation * math.pi / 180.0
+            chain.append(f"rotate={rad:.4f}:fillcolor=none:ow=rotw({rad:.4f}):oh=roth({rad:.4f})")
+
         chain.append("format=yuva420p")
 
+        # Transiciones de entrada / salida via fade alfa o a negro
+        tin = clip.transitionIn
+        tout = clip.transitionOut
+        if tin.type != "none" and tin.durationSec > 0.02:
+            d = min(tin.durationSec, clip.durationSec * 0.5)
+            if tin.type == "dip-to-black":
+                chain.append(f"fade=t=in:st={start:.3f}:d={d:.3f}")
+            else:
+                chain.append(f"fade=t=in:st={start:.3f}:d={d:.3f}:alpha=1")
+        if tout.type != "none" and tout.durationSec > 0.02:
+            d = min(tout.durationSec, clip.durationSec * 0.5)
+            st_out = max(start, end - d)
+            if tout.type == "dip-to-black":
+                chain.append(f"fade=t=out:st={st_out:.3f}:d={d:.3f}")
+            else:
+                chain.append(f"fade=t=out:st={st_out:.3f}:d={d:.3f}:alpha=1")
+
+        # Keyframes de posición X / Y
+        kf_x = clip.keyframes.get("x", [])
+        kf_y = clip.keyframes.get("y", [])
+        x_expr = _build_keyframe_expr(kf_x, start, clip.transform.x)
+        y_expr = _build_keyframe_expr(kf_y, start, clip.transform.y)
+
+        # Slide-left entrada opcional en overlay
+        if tin.type == "slide-left" and tin.durationSec > 0.02:
+            d = min(tin.durationSec, clip.durationSec * 0.5)
+            ox = f"(W-w)/2+{x_expr}+if(lt(t\\,{start + d:.3f})\\,W*(1-(t-{start:.3f})/{d:.3f})\\,0)"
+        else:
+            ox = f"(W-w)/2+{x_expr}"
+        oy = f"(H-h)/2+{y_expr}"
+
         v_label = f"v{i}"
-        ox = f"(W-w)/2+{clip.transform.x:.1f}"
-        oy = f"(H-h)/2+{clip.transform.y:.1f}"
 
         if alpha_file is not None:
             cmd.extend(["-i", str(alpha_file)])
@@ -164,15 +299,18 @@ def build_ffmpeg_command(
 
             alpha_chain = [
                 f"trim=start={src_in:.3f}:end={src_out:.3f}",
-                f"setpts=(PTS-STARTPTS)/{speed:.4f}+{start:.3f}/TB",
+                "setpts=PTS-STARTPTS",
+                *([ "reverse" ] if (clip.reversed and clip.kind == "video") else []),
+                f"setpts=PTS/{speed:.4f}+{start:.3f}/TB",
                 f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=decrease",
                 "format=gray",
             ]
-            # Opcionalmente crear fondo desenfocado o sólido del mismo clip
             if clip.matting.backgroundMode == "blur":
                 filter_parts.append(f"[{rgb_input}:v]{','.join(chain)},split=2[vfg_raw{i}][vbg_raw{i}]")
                 blur_sigma = max(1, min(30, clip.matting.blurStrength))
-                filter_parts.append(f"[vbg_raw{i}]boxblur=luma_radius={blur_sigma}:chroma_radius={max(1, blur_sigma // 2)}[vbg{i}]")
+                filter_parts.append(
+                    f"[vbg_raw{i}]boxblur=luma_radius={blur_sigma}:chroma_radius={max(1, blur_sigma // 2)}[vbg{i}]"
+                )
                 next_bg = f"basebg{i + 1}"
                 filter_parts.append(
                     f"[{current_v}][vbg{i}]overlay=x='{ox}':y='{oy}':eof_action=pass:enable='between(t,{start:.3f},{end:.3f})'[{next_bg}]"
@@ -203,7 +341,18 @@ def build_ffmpeg_command(
             else:
                 v_label = merge_lbl
         else:
-            if clip.transform.opacity < 0.999:
+            kf_op = clip.keyframes.get("opacity", [])
+            if len(kf_op) >= 2:
+                # Opacidad animada simple con promedio si no hay transición conflictiva, o fade
+                op_first = max(0.0, min(1.0, kf_op[0].value))
+                op_last = max(0.0, min(1.0, kf_op[-1].value))
+                if op_first < op_last:
+                    d_op = max(0.1, kf_op[-1].timeSec - kf_op[0].timeSec)
+                    chain.append(f"fade=t=in:st={start + kf_op[0].timeSec:.3f}:d={d_op:.3f}:alpha=1")
+                elif op_first > op_last:
+                    d_op = max(0.1, kf_op[-1].timeSec - kf_op[0].timeSec)
+                    chain.append(f"fade=t=out:st={start + kf_op[0].timeSec:.3f}:d={d_op:.3f}:alpha=1")
+            elif clip.transform.opacity < 0.999:
                 chain.append(f"colorchannelmixer=aa={clip.transform.opacity:.3f}")
             filter_parts.append(f"[{rgb_input}:v]{','.join(chain)}[{v_label}]")
 
@@ -213,7 +362,7 @@ def build_ffmpeg_command(
         )
         current_v = next_v
 
-    # Burn subtitles (.ass) if provided
+    # Quemado de subtítulos (.ass)
     if ass_path is not None and ass_path.exists():
         escaped = _escape_ffmpeg_filter_path(ass_path)
         sub_v = "v_sub_out"
@@ -234,6 +383,9 @@ def build_ffmpeg_command(
             f"atrim=start={src_in:.3f}:end={src_out:.3f}",
             "asetpts=PTS-STARTPTS",
         ]
+        if clip.reversed:
+            a_chain.append("areverse")
+
         rem_speed = speed
         while rem_speed > 2.0:
             a_chain.append("atempo=2.0")
@@ -243,6 +395,29 @@ def build_ffmpeg_command(
             rem_speed /= 0.5
         if abs(rem_speed - 1.0) > 0.001:
             a_chain.append(f"atempo={rem_speed:.4f}")
+
+        # Procesamiento profesional de audio (Fase 3)
+        if clip.audio.denoise and clip.audio.denoiseStrength > 0.1:
+            a_chain.append(f"afftdn=nr={clip.audio.denoiseStrength:.1f}:nf=-25")
+        if abs(clip.audio.eqLowDb) > 0.1:
+            a_chain.append(f"equalizer=f=100:t=q:w=1.0:g={clip.audio.eqLowDb:.1f}")
+        if abs(clip.audio.eqMidDb) > 0.1:
+            a_chain.append(f"equalizer=f=1000:t=q:w=1.0:g={clip.audio.eqMidDb:.1f}")
+        if abs(clip.audio.eqHighDb) > 0.1:
+            a_chain.append(f"equalizer=f=8000:t=q:w=1.0:g={clip.audio.eqHighDb:.1f}")
+        if clip.audio.compressor:
+            a_chain.append("acompressor=threshold=-18dB:ratio=3:attack=20:release=200")
+
+        # Fundidos de audio (Constant Power qsin / Exponential exp / Linear tri)
+        curve = clip.audio.fadeCurve
+        if clip.audio.fadeInSec > 0.02:
+            d = min(clip.audio.fadeInSec, clip.durationSec * 0.5)
+            a_chain.append(f"afade=t=in:st=0:d={d:.3f}:curve={curve}")
+        if clip.audio.fadeOutSec > 0.02:
+            d = min(clip.audio.fadeOutSec, clip.durationSec * 0.5)
+            st_out = max(0.0, clip.durationSec - d)
+            a_chain.append(f"afade=t=out:st={st_out:.3f}:d={d:.3f}:curve={curve}")
+
         a_chain.append(f"volume={vol_linear:.4f}")
         if delay_ms > 0:
             a_chain.append(f"adelay={delay_ms}|{delay_ms}")
@@ -252,13 +427,21 @@ def build_ffmpeg_command(
         audio_labels.append(f"[{a_label}]")
         input_idx += 1
 
+    master_tail: list[str] = []
+    if abs(project.audioMaster.volumeDb) > 0.1:
+        master_vol = math.pow(10.0, project.audioMaster.volumeDb / 20.0)
+        master_tail.append(f"volume={master_vol:.4f}")
+    if project.audioMaster.normalizeLufs:
+        master_tail.append(f"loudnorm=I={project.audioMaster.targetLufs:.1f}:TP=-1.5:LRA=11")
+    tail_str = ("," + ",".join(master_tail)) if master_tail else ""
+
     if audio_labels:
         if len(audio_labels) == 1:
-            filter_parts.append(f"{audio_labels[0]}apad=whole_dur={total_duration:.3f}[aout]")
+            filter_parts.append(f"{audio_labels[0]}apad=whole_dur={total_duration:.3f}{tail_str}[aout]")
         else:
             joined = "".join(audio_labels)
             filter_parts.append(
-                f"{joined}amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur={total_duration:.3f}[aout]"
+                f"{joined}amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur={total_duration:.3f}{tail_str}[aout]"
             )
         audio_map = "[aout]"
     else:

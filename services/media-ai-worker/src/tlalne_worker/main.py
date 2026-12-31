@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from . import __version__
+from .luts import get_lut_path, list_luts, save_custom_lut
 from .matting import (
     get_available_matting_provider,
     get_matte_file,
@@ -363,3 +364,28 @@ def stream_matte_file(matte_id: str, kind: Literal["alpha", "preview"], request:
     if not path:
         raise HTTPException(status_code=404, detail="Máscara alfa o preview no encontrado")
     return _serve_video_with_range(path, request)
+
+
+# --- FASE 3: LUTs 3D .cube (Dialéktico + personalizados) ---
+
+@app.get("/api/luts")
+def get_luts():
+    return {"luts": list_luts()}
+
+
+@app.post("/api/luts/upload")
+async def upload_lut(file: UploadFile = File(...)):
+    content = await file.read()
+    try:
+        meta = save_custom_lut(file.filename or "custom.cube", content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return meta
+
+
+@app.get("/api/luts/{lut_id}")
+def download_lut(lut_id: str):
+    path = get_lut_path(lut_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="LUT .cube no encontrada")
+    return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")

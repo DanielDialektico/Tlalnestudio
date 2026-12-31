@@ -1,15 +1,26 @@
 import { create } from 'zustand';
+import { buildAnimationPreset } from '../engine/keyframes';
 import {
   DEFAULT_AUDIO,
+  DEFAULT_AUDIO_MASTER,
   DEFAULT_COLOR,
+  DEFAULT_EFFECTS,
   DEFAULT_MATTING,
   DEFAULT_SUBTITLE_STYLE,
   DEFAULT_TRANSFORM,
+  DEFAULT_TRANSITION,
+  type AnimationPresetId,
+  type AudioMasterSettings,
   type ClipAudio,
   type ClipColor,
+  type ClipEffects,
   type ClipMatting,
   type ClipTransform,
+  type ClipTransition,
+  type EasingType,
   type EditorTool,
+  type Keyframe,
+  type KeyframeableProp,
   type MediaAsset,
   type ProjectSettings,
   type SafeGuideMode,
@@ -61,6 +72,42 @@ export function parseSrtClient(content: string, trackId = 's1'): SubtitleCue[] {
   return cues;
 }
 
+function cloneEffects(fx?: ClipEffects): ClipEffects {
+  const src = fx ?? DEFAULT_EFFECTS;
+  return {
+    ...DEFAULT_EFFECTS,
+    ...src,
+    chromaKey: { ...DEFAULT_EFFECTS.chromaKey, ...(src.chromaKey ?? {}) },
+    pixelArt: { ...DEFAULT_EFFECTS.pixelArt, ...(src.pixelArt ?? {}) },
+    crop: { ...DEFAULT_EFFECTS.crop, ...(src.crop ?? {}) },
+  };
+}
+
+function cloneKeyframes(kfs?: Partial<Record<KeyframeableProp, Keyframe[]>>): Partial<Record<KeyframeableProp, Keyframe[]>> {
+  const out: Partial<Record<KeyframeableProp, Keyframe[]>> = {};
+  if (!kfs) return out;
+  for (const [k, list] of Object.entries(kfs) as [KeyframeableProp, Keyframe[] | undefined][]) {
+    if (list) out[k] = list.map((item) => ({ ...item, bezier: item.bezier ? [...item.bezier] : undefined }));
+  }
+  return out;
+}
+
+function cloneClip(c: TimelineClip): TimelineClip {
+  return {
+    ...c,
+    reversed: Boolean(c.reversed),
+    freezeFrameSec: c.freezeFrameSec ?? null,
+    transform: { ...DEFAULT_TRANSFORM, ...c.transform },
+    audio: { ...DEFAULT_AUDIO, ...c.audio },
+    color: { ...DEFAULT_COLOR, ...c.color },
+    effects: cloneEffects(c.effects),
+    matting: { ...DEFAULT_MATTING, ...(c.matting ?? {}) },
+    transitionIn: { ...DEFAULT_TRANSITION, ...(c.transitionIn ?? {}) },
+    transitionOut: { ...DEFAULT_TRANSITION, ...(c.transitionOut ?? {}) },
+    keyframes: cloneKeyframes(c.keyframes),
+  };
+}
+
 export function createInitialTracks(): Track[] {
   return [
     { id: 'v2', name: 'V2', kind: 'video', order: 2, muted: false, solo: false, locked: false, visible: true },
@@ -73,7 +120,7 @@ export function createInitialTracks(): Track[] {
 
 export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject {
   return {
-    schemaVersion: '1.1.0',
+    schemaVersion: '1.2.0',
     id: makeId('proj'),
     name,
     settings: { width: 1920, height: 1080, fps: 30, sampleRate: 48000 },
@@ -82,6 +129,7 @@ export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject
     clips: [],
     subtitleCues: [],
     subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
+    audioMaster: { ...DEFAULT_AUDIO_MASTER },
   };
 }
 
@@ -90,15 +138,10 @@ function cloneProject(project: TlalneProject): TlalneProject {
     ...project,
     settings: { ...project.settings },
     subtitleStyle: { ...(project.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE) },
+    audioMaster: { ...DEFAULT_AUDIO_MASTER, ...(project.audioMaster ?? {}) },
     assets: project.assets.map((a) => ({ ...a })),
     tracks: project.tracks.map((t) => ({ ...t })),
-    clips: project.clips.map((c) => ({
-      ...c,
-      transform: { ...c.transform },
-      audio: { ...c.audio },
-      color: { ...c.color },
-      matting: { ...(c.matting ?? DEFAULT_MATTING) },
-    })),
+    clips: project.clips.map(cloneClip),
     subtitleCues: project.subtitleCues.map((s) => ({
       ...s,
       words: s.words ? s.words.map((w) => ({ ...w })) : [],
@@ -126,7 +169,6 @@ interface EditorState {
   safeGuide: SafeGuideMode;
   statusMessage: string | null;
 
-  // Project / History
   setProjectName: (name: string) => void;
   updateSettings: (settings: Partial<ProjectSettings>) => void;
   newProject: (name?: string) => void;
@@ -135,7 +177,6 @@ interface EditorState {
   undo: () => void;
   redo: () => void;
 
-  // UI & Transport
   setSelectedClipId: (clipId: string | null) => void;
   setPlayheadSec: (sec: number) => void;
   setIsPlaying: (playing: boolean) => void;
@@ -146,13 +187,11 @@ interface EditorState {
   setSafeGuide: (guide: SafeGuideMode) => void;
   setStatusMessage: (msg: string | null) => void;
 
-  // Assets & Tracks
   importAsset: (asset: MediaAsset) => void;
   updateAssetWaveform: (assetId: string, peaks: number[]) => void;
   addTrack: (kind: TrackKind) => void;
   toggleTrackFlag: (trackId: string, flag: 'muted' | 'solo' | 'locked' | 'visible') => void;
 
-  // Timeline operations
   addClipToTrack: (assetId: string, preferredTrackId?: string, startSec?: number) => void;
   moveClip: (clipId: string, newStartSec: number, newTrackId?: string) => void;
   trimClipStart: (clipId: string, newStartSec: number) => void;
@@ -163,14 +202,31 @@ interface EditorState {
   rippleDeleteClip: (clipId: string) => void;
   cutSilencesFromClip: (clipId: string, silences: { startSec: number; endSec: number }[]) => void;
 
-  // Clip properties
+  // Clip properties & FX (Phases 2 & 3)
   updateClipTransform: (clipId: string, patch: Partial<ClipTransform>) => void;
   updateClipAudio: (clipId: string, patch: Partial<ClipAudio>) => void;
   updateClipColor: (clipId: string, patch: Partial<ClipColor>) => void;
+  updateClipEffects: (clipId: string, patch: Partial<ClipEffects>) => void;
   updateClipMatting: (clipId: string, patch: Partial<ClipMatting>) => void;
+  updateClipTransition: (clipId: string, edge: 'in' | 'out', transition: Partial<ClipTransition>) => void;
   updateClipSpeed: (clipId: string, speed: number) => void;
+  toggleClipReverse: (clipId: string) => void;
+  createFreezeFrameAtPlayhead: (clipId: string) => void;
+  updateAudioMaster: (patch: Partial<AudioMasterSettings>) => void;
 
-  // Subtitles
+  // Keyframes (Phase 2)
+  setClipKeyframe: (
+    clipId: string,
+    prop: KeyframeableProp,
+    timeSec: number,
+    value: number,
+    easing?: EasingType,
+    bezier?: [number, number, number, number]
+  ) => void;
+  removeClipKeyframe: (clipId: string, prop: KeyframeableProp, keyframeId: string) => void;
+  applyClipAnimationPreset: (clipId: string, preset: AnimationPresetId) => void;
+
+  // Subtitles (Phase 4)
   setSubtitleCues: (cues: SubtitleCue[]) => void;
   importSrtText: (srtText: string) => void;
   updateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
@@ -192,6 +248,21 @@ function roundSec(v: number): number {
   return Math.round(Math.max(0, v) * 1000) / 1000;
 }
 
+function makeDefaultClipFields() {
+  return {
+    reversed: false,
+    freezeFrameSec: null,
+    transform: { ...DEFAULT_TRANSFORM },
+    audio: { ...DEFAULT_AUDIO },
+    color: { ...DEFAULT_COLOR },
+    effects: cloneEffects(DEFAULT_EFFECTS),
+    matting: { ...DEFAULT_MATTING },
+    transitionIn: { ...DEFAULT_TRANSITION },
+    transitionOut: { ...DEFAULT_TRANSITION },
+    keyframes: {},
+  };
+}
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   project: createEmptyProject(),
   past: [],
@@ -207,16 +278,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   statusMessage: null,
 
   setProjectName: (name) =>
-    set((state) => ({
-      ...pushHistory(state, { ...state.project, name }),
-    })),
+    set((state) => ({ ...pushHistory(state, { ...state.project, name }) })),
 
   updateSettings: (settings) =>
     set((state) => ({
-      ...pushHistory(state, {
-        ...state.project,
-        settings: { ...state.project.settings, ...settings },
-      }),
+      ...pushHistory(state, { ...state.project, settings: { ...state.project.settings, ...settings } }),
     })),
 
   newProject: (name) =>
@@ -235,13 +301,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const hydrated: TlalneProject = {
       ...project,
       subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, ...(project.subtitleStyle ?? {}) },
-      clips: project.clips.map((c) => ({
-        ...c,
-        matting: { ...DEFAULT_MATTING, ...(c.matting ?? {}) },
-      })),
+      audioMaster: { ...DEFAULT_AUDIO_MASTER, ...(project.audioMaster ?? {}) },
+      clips: project.clips.map(cloneClip),
     };
     set({
-      project: cloneProject(hydrated),
+      project: hydrated,
       past: [],
       future: [],
       selectedClipId: null,
@@ -293,10 +357,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   importAsset: (asset) =>
     set((state) => ({
-      ...pushHistory(state, {
-        ...state.project,
-        assets: [...state.project.assets, asset],
-      }),
+      ...pushHistory(state, { ...state.project, assets: [...state.project.assets, asset] }),
       statusMessage: `Importado: ${asset.name}`,
     })),
 
@@ -382,10 +443,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           sourceOutSec: duration,
           linkedClipId: aClipId,
           speed: 1,
-          transform: { ...DEFAULT_TRANSFORM },
-          audio: { ...DEFAULT_AUDIO },
-          color: { ...DEFAULT_COLOR },
-          matting: { ...DEFAULT_MATTING },
+          ...makeDefaultClipFields(),
         });
         selectedId = vClipId;
 
@@ -402,10 +460,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             sourceOutSec: duration,
             linkedClipId: vClipId,
             speed: 1,
-            transform: { ...DEFAULT_TRANSFORM },
-            audio: { ...DEFAULT_AUDIO },
-            color: { ...DEFAULT_COLOR },
-            matting: { ...DEFAULT_MATTING },
+            ...makeDefaultClipFields(),
           });
         }
       } else if (asset.kind === 'audio' && defaultAudioTrack) {
@@ -423,10 +478,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           sourceOutSec: duration,
           linkedClipId: null,
           speed: 1,
-          transform: { ...DEFAULT_TRANSFORM },
-          audio: { ...DEFAULT_AUDIO },
-          color: { ...DEFAULT_COLOR },
-          matting: { ...DEFAULT_MATTING },
+          ...makeDefaultClipFields(),
         });
         selectedId = aClipId;
       }
@@ -434,10 +486,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (newClips.length === 0) return state;
 
       return {
-        ...pushHistory(state, {
-          ...state.project,
-          clips: [...state.project.clips, ...newClips],
-        }),
+        ...pushHistory(state, { ...state.project, clips: [...state.project.clips, ...newClips] }),
         selectedClipId: selectedId,
         statusMessage: `Añadido al timeline: ${asset.name}`,
       };
@@ -459,9 +508,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const delta = clampedStart - target.startSec;
 
       const nextClips = state.project.clips.map((c) => {
-        if (c.id === target.id) {
-          return { ...c, startSec: clampedStart, trackId: finalTrackId };
-        }
+        if (c.id === target.id) return { ...c, startSec: clampedStart, trackId: finalTrackId };
         if (target.linkedClipId && c.id === target.linkedClipId) {
           const partnerTrack = state.project.tracks.find((t) => t.id === c.trackId);
           if (partnerTrack?.locked) return c;
@@ -501,7 +548,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const target = state.project.clips.find((c) => c.id === clipId);
       if (!target) return state;
       const asset = state.project.assets.find((a) => a.id === target.assetId);
-      const maxSourceOut = asset && asset.kind !== 'image' ? asset.durationSec : Infinity;
+      const maxSourceOut = asset && asset.kind !== 'image' && target.freezeFrameSec === null ? asset.durationSec : Infinity;
       const minEnd = target.startSec + MIN_CLIP_SEC;
       const maxEnd =
         Number.isFinite(maxSourceOut) ? target.startSec + (maxSourceOut - target.sourceInSec) / target.speed : Infinity;
@@ -543,9 +590,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (idsToCut.size === 0) return state;
 
       const pairNewIds = new Map<string, string>();
-      for (const id of idsToCut) {
-        pairNewIds.set(id, makeId('clip'));
-      }
+      for (const id of idsToCut) pairNewIds.set(id, makeId('clip'));
 
       const nextClips: TimelineClip[] = [];
       for (const c of state.project.clips) {
@@ -565,17 +610,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
         nextClips.push({ ...c, durationSec: leftDur, sourceOutSec: midSource });
         nextClips.push({
-          ...c,
+          ...cloneClip(c),
           id: rightId,
           startSec: cutTime,
           durationSec: rightDur,
           sourceInSec: midSource,
           sourceOutSec: c.sourceOutSec,
           linkedClipId: rightLinked,
-          transform: { ...c.transform },
-          audio: { ...c.audio },
-          color: { ...c.color },
-          matting: { ...c.matting },
         });
       }
 
@@ -590,12 +631,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const target = state.project.clips.find((c) => c.id === clipId);
       if (!target || !target.linkedClipId) return state;
       const partnerId = target.linkedClipId;
-      const nextClips = state.project.clips.map((c) => {
-        if (c.id === clipId || c.id === partnerId) {
-          return { ...c, linkedClipId: null };
-        }
-        return c;
-      });
+      const nextClips = state.project.clips.map((c) =>
+        c.id === clipId || c.id === partnerId ? { ...c, linkedClipId: null } : c
+      );
       return {
         ...pushHistory(state, { ...state.project, clips: nextClips }),
         statusMessage: 'Audio y video desvinculados: ya puedes moverlos independientemente',
@@ -636,12 +674,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       const nextClips = state.project.clips
         .filter((c) => !toRemove.has(c.id))
-        .map((c) => {
-          if (affectedTracks.has(c.trackId) && c.startSec >= gapEnd - 0.001) {
-            return { ...c, startSec: roundSec(c.startSec - gapLen) };
-          }
-          return c;
-        });
+        .map((c) =>
+          affectedTracks.has(c.trackId) && c.startSec >= gapEnd - 0.001
+            ? { ...c, startSec: roundSec(c.startSec - gapLen) }
+            : c
+        );
 
       return {
         ...pushHistory(state, { ...state.project, clips: nextClips }),
@@ -655,7 +692,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const target = state.project.clips.find((c) => c.id === clipId);
       if (!target || silences.length === 0) return state;
 
-      // Compute kept source intervals inside [sourceInSec, sourceOutSec]
       const sorted = [...silences]
         .filter((s) => s.endSec > target.sourceInSec && s.startSec < target.sourceOutSec)
         .sort((a, b) => a.startSec - b.startSec);
@@ -665,9 +701,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       for (const s of sorted) {
         const sStart = Math.max(cursor, s.startSec);
         const sEnd = Math.min(target.sourceOutSec, s.endSec);
-        if (sStart - cursor >= MIN_CLIP_SEC) {
-          keep.push({ inSec: roundSec(cursor), outSec: roundSec(sStart) });
-        }
+        if (sStart - cursor >= MIN_CLIP_SEC) keep.push({ inSec: roundSec(cursor), outSec: roundSec(sStart) });
         cursor = Math.max(cursor, sEnd);
       }
       if (target.sourceOutSec - cursor >= MIN_CLIP_SEC) {
@@ -686,31 +720,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const vId = makeId('clip_keep');
         const aId = partner ? makeId('clip_keep_a') : null;
         replacements.push({
-          ...target,
+          ...cloneClip(target),
           id: vId,
           startSec: timelineCursor,
           durationSec: dur,
           sourceInSec: seg.inSec,
           sourceOutSec: seg.outSec,
           linkedClipId: aId,
-          transform: { ...target.transform },
-          audio: { ...target.audio },
-          color: { ...target.color },
-          matting: { ...target.matting },
         });
         if (partner && aId) {
           replacements.push({
-            ...partner,
+            ...cloneClip(partner),
             id: aId,
             startSec: timelineCursor,
             durationSec: dur,
             sourceInSec: seg.inSec,
             sourceOutSec: seg.outSec,
             linkedClipId: vId,
-            transform: { ...partner.transform },
-            audio: { ...partner.audio },
-            color: { ...partner.color },
-            matting: { ...partner.matting },
           });
         }
         timelineCursor = roundSec(timelineCursor + dur);
@@ -743,9 +769,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({
       ...pushHistory(state, {
         ...state.project,
-        clips: state.project.clips.map((c) =>
-          c.id === clipId ? { ...c, transform: { ...c.transform, ...patch } } : c
-        ),
+        clips: state.project.clips.map((c) => (c.id === clipId ? { ...c, transform: { ...c.transform, ...patch } } : c)),
       }),
     })),
 
@@ -765,6 +789,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
     })),
 
+  updateClipEffects: (clipId, patch) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        clips: state.project.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const prev = cloneEffects(c.effects);
+          return {
+            ...c,
+            effects: {
+              ...prev,
+              ...patch,
+              chromaKey: patch.chromaKey ? { ...prev.chromaKey, ...patch.chromaKey } : prev.chromaKey,
+              pixelArt: patch.pixelArt ? { ...prev.pixelArt, ...patch.pixelArt } : prev.pixelArt,
+              crop: patch.crop ? { ...prev.crop, ...patch.crop } : prev.crop,
+            },
+          };
+        }),
+      }),
+    })),
+
   updateClipMatting: (clipId, patch) =>
     set((state) => ({
       ...pushHistory(state, {
@@ -772,6 +817,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         clips: state.project.clips.map((c) =>
           c.id === clipId ? { ...c, matting: { ...(c.matting ?? DEFAULT_MATTING), ...patch } } : c
         ),
+      }),
+    })),
+
+  updateClipTransition: (clipId, edge, transition) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        clips: state.project.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          return edge === 'in'
+            ? { ...c, transitionIn: { ...c.transitionIn, ...transition } }
+            : { ...c, transitionOut: { ...c.transitionOut, ...transition } };
+        }),
       }),
     })),
 
@@ -785,13 +843,112 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       return pushHistory(state, {
         ...state.project,
-        clips: state.project.clips.map((c) => {
-          if (c.id === clipId || (target.linkedClipId && c.id === target.linkedClipId)) {
-            return { ...c, speed: safeSpeed, durationSec: nextDuration };
-          }
-          return c;
-        }),
+        clips: state.project.clips.map((c) =>
+          c.id === clipId || (target.linkedClipId && c.id === target.linkedClipId)
+            ? { ...c, speed: safeSpeed, durationSec: nextDuration }
+            : c
+        ),
       });
+    }),
+
+  toggleClipReverse: (clipId) =>
+    set((state) => {
+      const target = state.project.clips.find((c) => c.id === clipId);
+      if (!target) return state;
+      const nextVal = !target.reversed;
+      return {
+        ...pushHistory(state, {
+          ...state.project,
+          clips: state.project.clips.map((c) =>
+            c.id === clipId || (target.linkedClipId && c.id === target.linkedClipId) ? { ...c, reversed: nextVal } : c
+          ),
+        }),
+        statusMessage: nextVal ? 'Reversa activada' : 'Reversa desactivada',
+      };
+    }),
+
+  createFreezeFrameAtPlayhead: (clipId) =>
+    set((state) => {
+      const target = state.project.clips.find((c) => c.id === clipId);
+      if (!target || target.kind !== 'video') return state;
+      const localT =
+        state.playheadSec >= target.startSec && state.playheadSec <= target.startSec + target.durationSec
+          ? roundSec(target.sourceInSec + (state.playheadSec - target.startSec) * target.speed)
+          : target.sourceInSec;
+
+      const freezeClip: TimelineClip = {
+        ...cloneClip(target),
+        id: makeId('clip_frz'),
+        name: `${target.name} [Freeze]`,
+        startSec: roundSec(target.startSec + target.durationSec),
+        durationSec: 2.0,
+        sourceInSec: localT,
+        sourceOutSec: roundSec(localT + 2.0),
+        linkedClipId: null,
+        freezeFrameSec: localT,
+        reversed: false,
+      };
+      return {
+        ...pushHistory(state, { ...state.project, clips: [...state.project.clips, freezeClip] }),
+        selectedClipId: freezeClip.id,
+        statusMessage: `Cuadro congelado (2s) creado en ${localT.toFixed(2)}s`,
+      };
+    }),
+
+  updateAudioMaster: (patch) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        audioMaster: { ...DEFAULT_AUDIO_MASTER, ...(state.project.audioMaster ?? {}), ...patch },
+      }),
+    })),
+
+  setClipKeyframe: (clipId, prop, timeSec, value, easing = 'ease-in-out', bezier) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        clips: state.project.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const clampedTime = roundSec(Math.min(c.durationSec, Math.max(0, timeSec)));
+          const existing = [...(c.keyframes?.[prop] ?? [])];
+          const hitIdx = existing.findIndex((k) => Math.abs(k.timeSec - clampedTime) < 0.04);
+          if (hitIdx >= 0) {
+            existing[hitIdx] = { ...existing[hitIdx], value, easing, bezier: bezier ?? existing[hitIdx].bezier };
+          } else {
+            existing.push({ id: makeId('kf'), timeSec: clampedTime, value, easing, bezier });
+          }
+          existing.sort((a, b) => a.timeSec - b.timeSec);
+          return { ...c, keyframes: { ...c.keyframes, [prop]: existing } };
+        }),
+      }),
+    })),
+
+  removeClipKeyframe: (clipId, prop, keyframeId) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        clips: state.project.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const next = (c.keyframes?.[prop] ?? []).filter((k) => k.id !== keyframeId);
+          return { ...c, keyframes: { ...c.keyframes, [prop]: next } };
+        }),
+      }),
+    })),
+
+  applyClipAnimationPreset: (clipId, preset) =>
+    set((state) => {
+      const target = state.project.clips.find((c) => c.id === clipId);
+      if (!target) return state;
+      const presetKfs = buildAnimationPreset(target, preset);
+      return {
+        ...pushHistory(state, {
+          ...state.project,
+          clips: state.project.clips.map((c) =>
+            c.id === clipId ? { ...c, keyframes: { ...c.keyframes, ...presetKfs } } : c
+          ),
+        }),
+        statusMessage: `Preset de animación aplicado: ${preset}`,
+      };
     }),
 
   setSubtitleCues: (cues) =>

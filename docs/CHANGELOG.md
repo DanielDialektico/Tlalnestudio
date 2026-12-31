@@ -2,6 +2,35 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [0.3.0-dev] · 2026-12-31
+
+### Fase 2 — Keyframes Bézier, transiciones y control de tiempo
+- Esquema `.tlalne` actualizado a **`v1.2.0`** (retrocompatible con proyectos v1.0/v1.1) en `models.py` y `project.ts`.
+- Creado motor de animación [`apps/desktop/src/engine/keyframes.ts`](../apps/desktop/src/engine/keyframes.ts) con solver `cubic-bezier` (Newton-Raphson), interpolación `linear`/`hold`/`ease-in`/`ease-out`/`ease-in-out`/`cubic-bezier` y 5 presets rápidos (`fade-in-out`, `zoom-in-smooth`, `slide-up-in`, `pop-in`, `camera-shake`).
+- Añadidas transiciones de entrada/salida (`cross-dissolve`, `dip-to-black`, `wipe-left`, `wipe-right`, `slide-left`, `zoom-in`, `pixelize`, `glitch`) con preview en `ProgramMonitor.tsx`, cuñas visuales en `TimelinePanel.tsx` y compilación FFmpeg (`fade` / `overlay` deslizante) en `renderer.py`.
+- Añadidos **reversa** (`reverse` / `areverse`, insignia `REV`) y **cuadro congelado** (`freezeFrameSec` vía `tpad=stop_mode=clone`, botón **Congelar**, insignia `FRZ`).
+- Añadidos botones de keyframe `◆` y gráfica SVG reactiva de curva Bézier en el Inspector + rombos Oro Moneda (`◆`) sobre el clip en el timeline.
+
+### Fase 3 — Color tipo Lumetri, LUTs `.cube`, Pixel Art Dialéktico y Mezclador de Audio
+- Creado [`services/media-ai-worker/src/tlalne_worker/luts.py`](../services/media-ai-worker/src/tlalne_worker/luts.py) con **3 LUTs `.cube` (17×17×17) de Dialéktico** generadas automáticamente (`dialektico_noche`, `dialektico_pergamino`, `dialektico_cine_rojo`) y endpoints `/api/luts`, `/api/luts/upload`, `/api/luts/{lut_id}`.
+- Creado parser/aplicador cliente [`apps/desktop/src/engine/cubeLut.ts`](../apps/desktop/src/engine/cubeLut.ts).
+- Ampliado `renderer.py` y `ProgramMonitor.tsx` con:
+  - Color tipo Lumetri (`eq`, `colorbalance`, `lut3d`).
+  - **Shader Pixel Art Dialéktico** (`scale` `neighbor` a 360px + cuantización de paleta con `lutrgb` y preview en `<canvas>` pixelado).
+  - Efectos `gblur`, `unsharp`, `vignette`, `rgbashift`, `chromakey`, `crop`, `rotate` y `blendMode`.
+  - Cadena de audio: **EQ 3 bandas** (`equalizer` 100/1000/8000 Hz), **compresor** (`acompressor`), **reducción de ruido de voz** (`afftdn`), fundidos `qsin`/`exp`/`tri` (`afade`) y **normalización EBU R128 (`loudnorm` `-14 LUFS`)** en el bus Master.
+- Reorganizado `InspectorPanel.tsx` en 5 pestañas (`FX`, `Color` con tarjeta **Aleacor · Scope RGB**, `Audio` con mezclador y vúmetros pixel art, `Subs`, `IA`).
+- Documentación añadida en [docs/EFECTOS_COLOR_AUDIO.md](EFECTOS_COLOR_AUDIO.md).
+
+### Verificación ejecutada (v0.3.0)
+- `pnpm --dir apps/desktop typecheck`: OK (0 errores).
+- `pnpm --dir apps/desktop test` (`vitest run`): **12/12 pruebas PASSED** (`keyframes.test.ts` 4/4 + `editorStore.test.ts` 8/8).
+- `pnpm --dir apps/desktop build`: OK (`dist/` en 478 ms).
+- `uv run --directory services/media-ai-worker pytest -v -s`: **8/8 pruebas PASSED en 4.65 s**:
+  - LUTs `.cube` integradas + subida personalizada: OK.
+  - Exportación completa con keyframes, transiciones, LUT `.cube`, Lumetri, Pixel Art 360px, reversa, freeze frame, EQ 3 bandas, compresor, `afftdn`, `afade` y `loudnorm -14 LUFS`: **`encoderUsed=h264_nvenc`**, MP4 válido verificado con `ffprobe`.
+  - Fases 4 (Whisper `cuda/float16` + `.ass` burn) y 5 (`DmlExecutionProvider` + `alphamerge`): OK.
+
 ## [0.2.0-dev] · 2026-12-31
 
 ### Fase 4 — Subtítulos automáticos (`faster-whisper`) y corte de silencios

@@ -1,0 +1,113 @@
+{
+  "marca": "Dialéktico",
+  "edicion": "1.5",
+  "espacio": "sRGB",
+  "colores": {
+    "rojoDialektico": {
+      "name": "Rojo Dialéktico (oficial)",
+      "hex": "#730303",
+      "use": "Firma, bandas y acciones con texto blanco, títulos y acentos sobre fondos claros"
+    },
+    "rojoSenal": {
+      "name": "Rojo Señal",
+      "hex": "#B90101",
+      "use": "Acento de interfaz y etiqueta de Dialéktico; acompaña los estados con texto o forma"
+    },
+    "carbon": {
+      "name": "Carbón",
+      "hex": "#181818",
+      "use": "Fondo oscuro alterno, terminales"
+    },
+    "negro": {
+      "name": "Negro",
+      "hex": "#000000",
+      "use": "Cuadros de diálogo, contornos pixel"
+    },
+    "blanco": {
+      "name": "Blanco",
+      "hex": "#FFFFFF",
+      "use": "Texto sobre oscuro"
+    },
+    "noche": {
+      "name": "Noche (fondo del Home web)",
+      "hex": "#0F0912",
+      "use": "Fondo oscuro principal"
+    },
+    "pergamino": {
+      "name": "Pergamino",
+      "hex": "#E9D3B0",
+      "use": "Fondo claro (papers, fórmulas, glosario)"
+    },
+    "tinta": {
+      "name": "Tinta sepia",
+      "hex": "#2B1B12",
+      "use": "Texto sobre pergamino"
+    },
+    "cianArcano": {
+      "name": "Cian Arcano",
+      "hex": "#3FE0D0",
+      "use": "Resaltado de ideas clave y datos sobre oscuro"
+    },
+    "oroMoneda": {
+      "name": "Oro Moneda",
+      "hex": "#E8B04B",
+      "use": "Cifras, XP, estrellas de nivel, segundo resaltado"
+    },
+    "verdePocion": {
+      "name": "Verde Poción",
+      "hex": "#5CCB5F",
+      "use": "Respuesta correcta, éxito, realidad"
+    },
+    "grafito": {
+      "name": "Grafito",
+      "hex": "#413F3F",
+      "use": "Líneas, rejillas, neutros"
+    },
+    "gris": {
+      "name": "Gris",
+      "hex": "#7A7A7A",
+      "use": "Texto secundario, ejes"
+    },
+    "rojoOscuro": {
+      "name": "Rojo oscuro (web)",
+      "hex": "#7D0505",
+      "use": "Sombras de botones"
+    },
+    "rojoWeb": {
+      "name": "Rojo web",
+      "hex": "#9E0505",
+      "use": "Enlaces y titulares web"
+    },
+    "pergamino2": {
+      "name": "Pergamino sombra",
+      "hex": "#DCC195",
+      "use": "Bordes y sombras sobre pergamino"
+    },
+    "sangre": {
+      "name": "Sangre",
+      "hex": "#4A0408",
+      "use": "Sombras rojas, degradados"
+    },
+    "noche2": {
+      "name": "Noche 2",
+      "hex": "#1B1220",
+      "use": "Paneles sobre Noche"
+    },
+    "rosaMmerf": {
+      "name": "Rosa Mmerf",
+      "hex": "#FF66CC",
+      "use": "Etiqueta de diálogo de Mmerf (su color de cuerpo)"
+    }
+  },
+  "formas": {
+    "muesca_web_px": 4,
+    "escalon_web_px": 8,
+    "muesca_feed_px": 12,
+    "escalon_feed_px": 24
+  },
+  "tipografia": {
+    "lectura": "Rubik",
+    "titulos": "Determination Mono Web",
+    "formula": "KaTeX"
+  }
+}

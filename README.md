@@ -42,8 +42,8 @@ Consulta el análisis técnico completo (incluyendo la evaluación de **Blood** 
 
 | Fase | Alcance | Estado |
 | --- | --- | --- |
-| **Fase 0** | Repositorio público, documentación, toolchain (Node/pnpm, FFmpeg NVENC, Rust), recursos Dialéktico | En curso |
-| **Fase 1** | Editor núcleo estilo Premiere (Media Bin, Monitor, Timeline V/A/S, Unlink, Trim, Cut, Ripple, Undo/Redo, Export FFmpeg NVENC) | En curso |
+| **Fase 0** | Repositorio público, documentación, toolchain (Node/pnpm, FFmpeg NVENC, Rust), recursos Dialéktico | Completada* |
+| **Fase 1** | Editor núcleo estilo Premiere (Media Bin, Monitor, Timeline V/A/S, Unlink, Trim, Cut, Ripple, Undo/Redo, Export FFmpeg NVENC) | Completada (MVP funcional y probado) |
 | **Fase 2** | Compositor GPU WebGL2, keyframes con curvas Bézier, `gl-transitions`, velocidad y freeze frame | Planificada |
 | **Fase 3** | Color tipo Lumetri, LUTs `.cube`, scopes, shader Pixel Art Dialéktico, mezclador de audio y limpieza de voz (`DeepFilterNet`) | Planificada |
 | **Fase 4** | Generación automática de subtítulos con `faster-whisper` (`large-v3-turbo`), pista dedicada, estilos karaoke y `.srt/.ass` | Planificada |
@@ -57,7 +57,9 @@ Consulta el análisis técnico completo (incluyendo la evaluación de **Blood** 
 - [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) — Arquitectura, evaluación de Blood y ecosistema open source.
 - [docs/IDENTIDAD.md](docs/IDENTIDAD.md) — Sistema visual Dialéktico Códice Pixel aplicado al editor.
 - [docs/CHANGELOG.md](docs/CHANGELOG.md) — Registro detallado de avances y verificaciones.
-- [docs/SETUP.md](docs/SETUP.md) — Requisitos e instrucciones de arranque local en Windows. *(Se genera junto con el scaffold).*
+- [docs/SETUP.md](docs/SETUP.md) — Requisitos e instrucciones de arranque local en Windows.
+
+*\*Nota sobre el ejecutable nativo Tauri 2:* `rustc 1.101.0` y `cargo 1.101.0` ya están instalados, pero enlazar el binario `.exe` en Windows MSVC requiere instalar **Visual Studio Build Tools (C++ desktop workload + Windows SDK)** con permisos de Administrador. Mientras tanto, la app web + worker local FFmpeg NVENC funciona de inmediato con `.\scripts\dev.ps1`.
 
 ---
 

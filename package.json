@@ -1,0 +1,15 @@
+{
+  "name": "tlalnestudio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Editor de video no lineal (NLE) estilo Premiere Pro con IA local e identidad Dialéktico Códice Pixel.",
+  "scripts": {
+    "dev:web": "pnpm --dir apps/desktop dev",
+    "dev:tauri": "pnpm --dir apps/desktop tauri:dev",
+    "build:web": "pnpm --dir apps/desktop build",
+    "typecheck": "pnpm --dir apps/desktop typecheck",
+    "test:web": "pnpm --dir apps/desktop test",
+    "dev:worker": "uv run --directory services/media-ai-worker uvicorn tlalne_worker.main:app --host 127.0.0.1 --port 8765 --reload",
+    "test:worker": "uv run --directory services/media-ai-worker pytest"
+  }
+}

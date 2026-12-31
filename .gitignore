@@ -1,0 +1,48 @@
+# Dependencias
+node_modules/
+.pnpm-store/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Artefactos de compilación
+dist/
+build/
+target/
+apps/desktop/src-tauri/target/
+*.tsbuildinfo
+
+# Caché, modelos de IA y exportaciones locales
+cache/
+exports/
+models/
+*.onnx
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.mp3
+!apps/desktop/public/brand/**
+
+# Variables de entorno y secretos (protección estricta)
+.env
+.env.*
+*token*
+*.pem
+*.key
+secrets/
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/settings.json
+.idea/
+*.log

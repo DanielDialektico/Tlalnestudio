@@ -158,6 +158,29 @@ def test_interop_otio_xml_edl_roundtrip():
     assert "FCM: NON-DROP FRAME" in edl_res.text
     assert "* FROM CLIP NAME: intro.mp4" in edl_res.text
 
+    # 4. Adobe Premiere Pro .prproj (gzipped XML <PremiereData>)
+    import gzip
+
+    prproj_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <PremiereData Version="3">
+      <Media ObjectID="1"><FilePath>C:/clips/escena1.mp4</FilePath><Title>escena1.mp4</Title></Media>
+      <Sequence ObjectID="2"><Name>Proyecto Premiere Real</Name></Sequence>
+      <VideoClipTrackItem ObjectID="3">
+        <TrackItem><Start>0</Start><End>508032000000</End></TrackItem>
+        <SubClip><Name>escena1.mp4</Name></SubClip>
+      </VideoClipTrackItem>
+    </PremiereData>"""
+    gz_bytes = gzip.compress(prproj_xml.encode("utf-8"))
+    pr_imp = client.post(
+        "/api/interop/import-file",
+        files={"file": ("demo.prproj", gz_bytes, "application/octet-stream")},
+    )
+    assert pr_imp.status_code == 200, pr_imp.text
+    pr_proj = pr_imp.json()
+    assert pr_proj["name"] == "Proyecto Premiere Real"
+    assert len(pr_proj["clips"]) == 1
+    assert abs(pr_proj["clips"][0]["durationSec"] - 2.0) < 0.05
+
 
 def test_export_with_codice_pixel_overlays(tmp_path: Path):
     src = tmp_path / "ov_src.mp4"

@@ -1,6 +1,7 @@
-import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type WheelEvent } from 'react';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
-import { hasActiveEffects, type TimelineClip, type Track } from '../types/project';
+import { resolveWorkerUrl } from '../services/workerClient';
+import { hasActiveEffects, type GraphicOverlay, type TimelineClip, type Track } from '../types/project';
 
 function WaveformSvg({ peaks }: { peaks?: number[] }) {
   if (!peaks || peaks.length === 0) return null;
@@ -17,7 +18,7 @@ function WaveformSvg({ peaks }: { peaks?: number[] }) {
             width={Math.max(0.25, barW * 0.7)}
             height={h}
             fill="#5CCB5F"
-            opacity={0.75}
+            opacity={0.78}
           />
         );
       })}
@@ -25,12 +26,22 @@ function WaveformSvg({ peaks }: { peaks?: number[] }) {
   );
 }
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  clip: TimelineClip;
+}
+
+interface DropIndicator {
+  trackId: string;
+  timeSec: number;
+}
+
 export function TimelinePanel() {
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const selectedOverlayId = useEditorStore((s) => s.selectedOverlayId);
   const playheadSec = useEditorStore((s) => s.playheadSec);
-  const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
   const tool = useEditorStore((s) => s.tool);
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const zoomPxPerSec = useEditorStore((s) => s.zoomPxPerSec);
@@ -42,22 +53,38 @@ export function TimelinePanel() {
   const setZoomPxPerSec = useEditorStore((s) => s.setZoomPxPerSec);
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
   const setSelectedClipId = useEditorStore((s) => s.setSelectedClipId);
+  const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
   const addTrack = useEditorStore((s) => s.addTrack);
   const toggleTrackFlag = useEditorStore((s) => s.toggleTrackFlag);
+  const insertClipRange = useEditorStore((s) => s.insertClipRange);
+  const duplicateClip = useEditorStore((s) => s.duplicateClip);
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClipStart = useEditorStore((s) => s.trimClipStart);
   const trimClipEnd = useEditorStore((s) => s.trimClipEnd);
   const splitClipAtTime = useEditorStore((s) => s.splitClipAtTime);
   const unlinkClip = useEditorStore((s) => s.unlinkClip);
+  const deleteClip = useEditorStore((s) => s.deleteClip);
   const rippleDeleteClip = useEditorStore((s) => s.rippleDeleteClip);
+  const toggleClipReverse = useEditorStore((s) => s.toggleClipReverse);
   const createFreezeFrameAtPlayhead = useEditorStore((s) => s.createFreezeFrameAtPlayhead);
+  const updateOverlay = useEditorStore((s) => s.updateOverlay);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
 
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const assetMap = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
 
-  const totalSec = Math.max(30, getProjectDuration(project.clips, project.subtitleCues) + 12);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [ctxMenu]);
+
+  const maxOverlayEnd = (project.overlays ?? []).reduce((m, o) => Math.max(m, o.startSec + o.durationSec), 0);
+  const totalSec = Math.max(30, Math.max(getProjectDuration(project.clips, project.subtitleCues), maxOverlayEnd) + 12);
   const laneWidthPx = Math.max(900, Math.round(totalSec * zoomPxPerSec));
 
   const ticks = useMemo(() => {
@@ -71,7 +98,7 @@ export function TimelinePanel() {
     return out;
   }, [totalSec, zoomPxPerSec]);
 
-  const snapTime = (rawSec: number, ignoreClipId: string): number => {
+  const snapTime = (rawSec: number, ignoreClipId = ''): number => {
     if (!snapEnabled) return Math.max(0, rawSec);
     const thresholdSec = 10 / zoomPxPerSec;
     const targets = [0, playheadSec];
@@ -110,11 +137,59 @@ export function TimelinePanel() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const onTimelineWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.altKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 14 : -14;
+      setZoomPxPerSec(zoomPxPerSec + delta);
+    }
+  };
+
+  // HTML5 Drag & Drop desde Media Bin o Monitor de Origen directo a cualquier pista y tiempo
+  const onLaneDragOver = (e: DragEvent<HTMLDivElement>, track: Track) => {
+    if (track.kind === 'subtitle' || track.locked) return;
+    if (!e.dataTransfer.types.includes('application/x-tlalne-asset')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rawSec = Math.max(0, (e.clientX - rect.left) / zoomPxPerSec);
+    setDropIndicator({ trackId: track.id, timeSec: snapTime(rawSec) });
+  };
+
+  const onLaneDrop = (e: DragEvent<HTMLDivElement>, track: Track) => {
+    setDropIndicator(null);
+    if (track.kind === 'subtitle' || track.locked) return;
+    const raw = e.dataTransfer.getData('application/x-tlalne-asset');
+    if (!raw) return;
+    e.preventDefault();
+    try {
+      const payload = JSON.parse(raw) as {
+        assetId: string;
+        sourceInSec?: number;
+        sourceOutSec?: number;
+        mode?: 'both' | 'video' | 'audio';
+      };
+      const rect = e.currentTarget.getBoundingClientRect();
+      const dropSec = snapTime(Math.max(0, (e.clientX - rect.left) / zoomPxPerSec));
+      const mode = track.kind === 'audio' && payload.mode === 'both' ? 'audio' : payload.mode ?? 'both';
+      insertClipRange(payload.assetId, {
+        trackId: track.id,
+        startSec: dropSec,
+        sourceInSec: payload.sourceInSec,
+        sourceOutSec: payload.sourceOutSec,
+        mode,
+      });
+    } catch {
+      // Ignore malformed drop payload
+    }
+  };
+
   const startClipDrag = (
     e: ReactPointerEvent<HTMLDivElement>,
     clip: TimelineClip,
     mode: 'move' | 'trim-left' | 'trim-right'
   ) => {
+    if (e.button === 2) return; // Right click handled by context menu
     e.stopPropagation();
     if (tool === 'blade' && mode === 'move') {
       const rect = e.currentTarget.parentElement?.getBoundingClientRect();
@@ -163,6 +238,33 @@ export function TimelinePanel() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const startOverlayTimelineDrag = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    ov: GraphicOverlay,
+    mode: 'move' | 'trim-right'
+  ) => {
+    e.stopPropagation();
+    setSelectedOverlayId(ov.id);
+    const startX = e.clientX;
+    const origStart = ov.startSec;
+    const origDur = ov.durationSec;
+
+    const onMove = (ev: PointerEvent) => {
+      const dxSec = (ev.clientX - startX) / zoomPxPerSec;
+      if (mode === 'move') {
+        updateOverlay(ov.id, { startSec: Math.round(snapTime(origStart + dxSec) * 1000) / 1000 });
+      } else {
+        updateOverlay(ov.id, { durationSec: Math.max(0.4, Math.round((origDur + dxSec) * 1000) / 1000) });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const renderTrackControls = (track: Track) => (
     <div className="tl-track-controls">
       <button
@@ -171,7 +273,7 @@ export function TimelinePanel() {
         title="Bloquear pista"
         onClick={() => toggleTrackFlag(track.id, 'locked')}
       >
-        <img src="/brand/icons/candado.png" alt="Bloquear" className="dk-pixel-icon" width={11} height={11} />
+        <img src="./brand/icons/candado.png" alt="Bloquear" className="dk-pixel-icon" width={11} height={11} />
       </button>
       {track.kind === 'video' && (
         <button
@@ -209,62 +311,25 @@ export function TimelinePanel() {
   return (
     <section className="tl-timeline-shell">
       <div className="tl-toolbar" aria-label="Herramientas del timeline">
-        <button
-          type="button"
-          className={`tl-tool-btn ${tool === 'select' ? 'active' : ''}`}
-          title="Selección (V)"
-          onClick={() => setTool('select')}
-        >
+        <button type="button" className={`tl-tool-btn ${tool === 'select' ? 'active' : ''}`} title="Selección (V)" onClick={() => setTool('select')}>
           V
         </button>
-        <button
-          type="button"
-          className={`tl-tool-btn ${tool === 'blade' ? 'active-blade' : ''}`}
-          title="Cuchilla / Cortar (C)"
-          onClick={() => setTool('blade')}
-        >
+        <button type="button" className={`tl-tool-btn ${tool === 'blade' ? 'active-blade' : ''}`} title="Cuchilla / Cortar (C)" onClick={() => setTool('blade')}>
           C
         </button>
-        <button
-          type="button"
-          className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`}
-          title="Imán / Snapping (S)"
-          onClick={toggleSnap}
-        >
+        <button type="button" className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`} title="Imán / Snapping (S)" onClick={toggleSnap}>
           S
         </button>
-        <button
-          type="button"
-          className="tl-tool-btn"
-          title="Desvincular audio/video (Ctrl+L)"
-          onClick={() => selectedClipId && unlinkClip(selectedClipId)}
-        >
+        <button type="button" className="tl-tool-btn" title="Desvincular audio/video (Ctrl+L)" onClick={() => selectedClipId && unlinkClip(selectedClipId)}>
           U
         </button>
-        <button
-          type="button"
-          className="tl-tool-btn"
-          title="Borrado Ripple (Shift+Del)"
-          onClick={() => selectedClipId && rippleDeleteClip(selectedClipId)}
-        >
+        <button type="button" className="tl-tool-btn" title="Borrado Ripple (Shift+Del)" onClick={() => selectedClipId && rippleDeleteClip(selectedClipId)}>
           R
         </button>
-        <button
-          type="button"
-          className="tl-tool-btn"
-          title="Deshacer (Ctrl+Z)"
-          disabled={!canUndo}
-          onClick={undo}
-        >
+        <button type="button" className="tl-tool-btn" title="Deshacer (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
           ↶
         </button>
-        <button
-          type="button"
-          className="tl-tool-btn"
-          title="Rehacer (Ctrl+Shift+Z)"
-          disabled={!canRedo}
-          onClick={redo}
-        >
+        <button type="button" className="tl-tool-btn" title="Rehacer (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redo}>
           ↷
         </button>
       </div>
@@ -275,24 +340,15 @@ export function TimelinePanel() {
             <span className="dk-tab" style={{ fontSize: 12, padding: '2px 10px 2px 8px' }}>
               Timeline
             </span>
-            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('video')}>
-              + Video
-            </button>
-            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('audio')}>
-              + Audio
-            </button>
-            <button
-              type="button"
-              className="dk-btn-ghost"
-              title="Cortar en el cabezal (Ctrl+K)"
-              onClick={() => splitClipAtTime(playheadSec, selectedClipId ?? undefined)}
-            >
-              Cortar en cabezal
+            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('video')}>+ Video</button>
+            <button type="button" className="dk-btn-ghost" onClick={() => addTrack('audio')}>+ Audio</button>
+            <button type="button" className="dk-btn-ghost" title="Cortar en el cabezal (Ctrl+K)" onClick={() => splitClipAtTime(playheadSec, selectedClipId ?? undefined)}>
+              Cortar
             </button>
             <button
               type="button"
               className="dk-btn-ghost"
-              title="Crear cuadro congelado (2s) del clip seleccionado"
+              title="Crear cuadro congelado (F)"
               disabled={!selectedClipId}
               onClick={() => selectedClipId && createFreezeFrameAtPlayhead(selectedClipId)}
             >
@@ -301,7 +357,7 @@ export function TimelinePanel() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ color: 'var(--gris)' }}>Zoom</span>
+            <span style={{ color: 'var(--gris)' }}>Zoom (Ctrl+Rueda)</span>
             <input
               type="range"
               min={20}
@@ -314,16 +370,12 @@ export function TimelinePanel() {
           </div>
         </div>
 
-        <div className="tl-timeline-scroll dk-scrollbar">
+        <div className="tl-timeline-scroll dk-scrollbar" onWheel={onTimelineWheel}>
           <div className="tl-timeline-grid" style={{ width: `${118 + laneWidthPx}px` }}>
             <div className="tl-ruler-corner">PISTAS</div>
             <div ref={rulerRef} className="tl-ruler" style={{ width: laneWidthPx }} onPointerDown={onRulerPointerDown}>
               {ticks.map((t) => (
-                <div
-                  key={t.sec}
-                  className={`tl-tick ${t.major ? 'tl-tick--major' : ''}`}
-                  style={{ left: `${t.sec * zoomPxPerSec}px` }}
-                >
+                <div key={t.sec} className={`tl-tick ${t.major ? 'tl-tick--major' : ''}`} style={{ left: `${t.sec * zoomPxPerSec}px` }}>
                   {t.major && <span className="tl-tick-label">{t.sec}s</span>}
                 </div>
               ))}
@@ -343,15 +395,16 @@ export function TimelinePanel() {
                     className={`tl-clip tl-clip--image ${selectedOverlayId === ov.id ? 'selected' : ''}`}
                     style={{
                       left: `${ov.startSec * zoomPxPerSec}px`,
-                      width: `${Math.max(24, ov.durationSec * zoomPxPerSec)}px`,
+                      width: `${Math.max(28, ov.durationSec * zoomPxPerSec)}px`,
                       borderTopColor: ov.accentColor,
                     }}
-                    onClick={() => {
-                      setSelectedOverlayId(ov.id);
-                      setPlayheadSec(ov.startSec);
-                    }}
+                    onPointerDown={(e) => startOverlayTimelineDrag(e, ov, 'move')}
                   >
                     <span className="tl-clip-label">{ov.title}</span>
+                    <div
+                      className="tl-trim-handle tl-trim-handle--right"
+                      onPointerDown={(e) => startOverlayTimelineDrag(e, ov, 'trim-right')}
+                    />
                   </div>
                 ))}
               </div>
@@ -367,25 +420,34 @@ export function TimelinePanel() {
                     <div className="tl-track-header-top">
                       <span className={`tl-track-name tl-track-name--${track.kind}`}>{track.name}</span>
                       {track.kind === 'audio' && (
-                        <img src="/brand/icons/musica.png" alt="" className="dk-pixel-icon" width={13} height={13} />
+                        <img src="./brand/icons/musica.png" alt="" className="dk-pixel-icon" width={13} height={13} />
                       )}
                     </div>
                     {renderTrackControls(track)}
                   </div>
 
                   <div
-                    className={`tl-track-lane ${tool === 'blade' ? 'tl-track-lane--blade' : ''}`}
+                    className={`tl-track-lane ${tool === 'blade' ? 'tl-track-lane--blade' : ''} ${dropIndicator?.trackId === track.id ? 'tl-track-lane--drop' : ''}`}
                     style={{ width: laneWidthPx }}
+                    onDragOver={(e) => onLaneDragOver(e, track)}
+                    onDragLeave={() => setDropIndicator((cur) => (cur?.trackId === track.id ? null : cur))}
+                    onDrop={(e) => onLaneDrop(e, track)}
                     onPointerDown={(e) => {
                       if (e.target === e.currentTarget) {
                         setSelectedClipId(null);
+                        setSelectedOverlayId(null);
                         const rect = e.currentTarget.getBoundingClientRect();
                         setPlayheadSec(Math.max(0, (e.clientX - rect.left) / zoomPxPerSec));
                       }
                     }}
                   >
+                    {dropIndicator?.trackId === track.id && (
+                      <div className="tl-drop-guide" style={{ left: `${dropIndicator.timeSec * zoomPxPerSec}px` }} />
+                    )}
+
                     {clips.map((clip) => {
                       const asset = assetMap.get(clip.assetId);
+                      const thumbUrl = clip.kind !== 'audio' ? resolveWorkerUrl(asset?.thumbnailUrl) : null;
                       const left = clip.startSec * zoomPxPerSec;
                       const width = Math.max(12, clip.durationSec * zoomPxPerSec);
                       const isSel = clip.id === selectedClipId;
@@ -395,11 +457,20 @@ export function TimelinePanel() {
                           className={`tl-clip tl-clip--${clip.kind} ${isSel ? 'selected' : ''}`}
                           style={{ left: `${left}px`, width: `${width}px` }}
                           onPointerDown={(e) => startClipDrag(e, clip, 'move')}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setSelectedClipId(clip.id);
+                            setCtxMenu({ x: e.clientX, y: e.clientY, clip });
+                          }}
                         >
-                          <div
-                            className="tl-trim-handle tl-trim-handle--left"
-                            onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')}
-                          />
+                          {thumbUrl && (
+                            <div
+                              className="tl-clip-filmstrip"
+                              style={{ backgroundImage: `url("${thumbUrl}")` }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <div className="tl-trim-handle tl-trim-handle--left" onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')} />
                           <span className="tl-clip-label">{clip.name}</span>
                           {clip.reversed && <span className="tl-clip-time-badge" title="Reversa">REV</span>}
                           {clip.freezeFrameSec !== null && <span className="tl-clip-time-badge" title="Freeze Frame">FRZ</span>}
@@ -432,10 +503,7 @@ export function TimelinePanel() {
                               />
                             ))}
                           {clip.kind === 'audio' && <WaveformSvg peaks={asset?.waveformPeaks} />}
-                          <div
-                            className="tl-trim-handle tl-trim-handle--right"
-                            onPointerDown={(e) => startClipDrag(e, clip, 'trim-right')}
-                          />
+                          <div className="tl-trim-handle tl-trim-handle--right" onPointerDown={(e) => startClipDrag(e, clip, 'trim-right')} />
                         </div>
                       );
                     })}
@@ -462,6 +530,43 @@ export function TimelinePanel() {
           </div>
         </div>
       </div>
+
+      {ctxMenu && (
+        <div
+          className="tl-ctx-menu"
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 240) }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button type="button" onClick={() => { splitClipAtTime(playheadSec, ctxMenu.clip.id); setCtxMenu(null); }}>
+            Cortar en cabezal (Ctrl+K)
+          </button>
+          {ctxMenu.clip.linkedClipId && (
+            <button type="button" onClick={() => { unlinkClip(ctxMenu.clip.id); setCtxMenu(null); }}>
+              Desvincular audio/video (Ctrl+L)
+            </button>
+          )}
+          <button type="button" onClick={() => { duplicateClip(ctxMenu.clip.id); setCtxMenu(null); }}>
+            Duplicar clip
+          </button>
+          {ctxMenu.clip.kind !== 'image' && (
+            <button type="button" onClick={() => { toggleClipReverse(ctxMenu.clip.id); setCtxMenu(null); }}>
+              {ctxMenu.clip.reversed ? 'Quitar reversa' : 'Activar reversa'}
+            </button>
+          )}
+          {ctxMenu.clip.kind === 'video' && (
+            <button type="button" onClick={() => { createFreezeFrameAtPlayhead(ctxMenu.clip.id); setCtxMenu(null); }}>
+              Congelar cuadro (F)
+            </button>
+          )}
+          <hr />
+          <button type="button" onClick={() => { deleteClip(ctxMenu.clip.id); setCtxMenu(null); }}>
+            Eliminar (Del)
+          </button>
+          <button type="button" className="danger" onClick={() => { rippleDeleteClip(ctxMenu.clip.id); setCtxMenu(null); }}>
+            Borrado Ripple (Shift+Del)
+          </button>
+        </div>
+      )}
     </section>
   );
 }

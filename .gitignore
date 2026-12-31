@@ -10,6 +10,8 @@ __pycache__/
 # Artefactos de compilación
 dist/
 build/
+release/
+apps/desktop/release/
 target/
 apps/desktop/src-tauri/target/
 *.tsbuildinfo

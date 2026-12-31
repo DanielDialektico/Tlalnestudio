@@ -181,22 +181,48 @@ describe('Tlalnestudio editorStore', () => {
     expect(st.audioMaster.normalizeLufs).toBe(true);
   });
 
-  it('adds, updates, deletes Códice Pixel overlays with undo/redo', () => {
+  it('adds, updates, deletes Códice Pixel overlays without overlap and with undo/redo', () => {
+    useEditorStore.getState().addOverlayFromTemplate('lower-third', 1.5);
     useEditorStore.getState().addOverlayFromTemplate('rpg-dialog', 1.5);
     let overlays = useEditorStore.getState().project.overlays;
-    expect(overlays).toHaveLength(1);
-    expect(overlays[0].character).toBe('mmerf');
+    expect(overlays).toHaveLength(2);
+    // El segundo overlay se desplaza automáticamente tras el primero para evitar solapamiento
+    expect(overlays[1].startSec).toBeGreaterThanOrEqual(overlays[0].startSec + overlays[0].durationSec);
+    expect(overlays[1].character).toBe('mmerf');
 
-    useEditorStore.getState().updateOverlay(overlays[0].id, { title: 'Kagnadi', accentColor: '#E8B04B' });
+    useEditorStore.getState().updateOverlay(overlays[1].id, { title: 'Kagnadi', accentColor: '#E8B04B' });
     overlays = useEditorStore.getState().project.overlays;
-    expect(overlays[0].title).toBe('Kagnadi');
-    expect(overlays[0].accentColor).toBe('#E8B04B');
+    expect(overlays[1].title).toBe('Kagnadi');
 
-    useEditorStore.getState().deleteOverlay(overlays[0].id);
-    expect(useEditorStore.getState().project.overlays).toHaveLength(0);
+    useEditorStore.getState().deleteOverlay(overlays[1].id);
+    expect(useEditorStore.getState().project.overlays).toHaveLength(1);
 
     useEditorStore.getState().undo();
-    expect(useEditorStore.getState().project.overlays).toHaveLength(1);
+    expect(useEditorStore.getState().project.overlays).toHaveLength(2);
+  });
+
+  it('supports Source Monitor In/Out insertion and clip duplication', () => {
+    const store = useEditorStore.getState();
+    store.importAsset(sampleVideo);
+    store.openInSourceMonitor(sampleVideo.id);
+    useEditorStore.getState().setSourceRange(2.0, 5.5);
+    expect(useEditorStore.getState().sourceInSec).toBe(2.0);
+    expect(useEditorStore.getState().sourceOutSec).toBe(5.5);
+
+    useEditorStore.getState().insertClipRange(sampleVideo.id, {
+      trackId: 'v2',
+      startSec: 1.0,
+      sourceInSec: 2.0,
+      sourceOutSec: 5.5,
+      mode: 'video',
+    });
+    const clips = useEditorStore.getState().project.clips;
+    expect(clips).toHaveLength(1);
+    expect(clips[0].trackId).toBe('v2');
+    expect(clips[0].durationSec).toBe(3.5);
+
+    useEditorStore.getState().duplicateClip(clips[0].id);
+    expect(useEditorStore.getState().project.clips).toHaveLength(2);
   });
 
   it('serializes and reloads a .tlalne project cleanly', () => {

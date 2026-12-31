@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from . import __version__
-from .interop import export_edl, export_fcp7_xml, export_otio, import_fcp7_xml, import_otio
+from .interop import export_edl, export_fcp7_xml, export_otio, import_fcp7_xml, import_otio, import_prproj
 from .luts import get_lut_path, list_luts, save_custom_lut
 from .matting import (
     get_available_matting_provider,
@@ -434,13 +434,19 @@ def interop_import(req: InteropImportRequest):
 @app.post("/api/interop/import-file")
 async def interop_import_file(file: UploadFile = File(...)):
     name = file.filename or "proyecto.otio"
-    text = (await file.read()).decode("utf-8", errors="ignore")
+    raw = await file.read()
     stem = Path(name).stem
     try:
-        if name.lower().endswith(".xml") or "<xmeml" in text:
-            project = import_fcp7_xml(text, fallback_name=stem)
+        if name.lower().endswith(".prproj") or raw[:2] == b"\x1f\x8b":
+            project = import_prproj(raw, fallback_name=stem)
         else:
-            project = import_otio(text, fallback_name=stem)
+            text = raw.decode("utf-8", errors="ignore")
+            if name.lower().endswith(".xml") or "<xmeml" in text:
+                project = import_fcp7_xml(text, fallback_name=stem)
+            elif "<PremiereData" in text:
+                project = import_prproj(raw, fallback_name=stem)
+            else:
+                project = import_otio(text, fallback_name=stem)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return project.model_dump()

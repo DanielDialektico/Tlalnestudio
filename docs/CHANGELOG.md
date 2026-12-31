@@ -2,6 +2,33 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [0.5.0-dev] · 2026-12-31
+
+### Ejecutable nativo de escritorio (`Tlalnestudio.exe`), importador `.prproj` y auditoría UX Premiere
+- **App nativa de escritorio Windows (`Electron 35` + `electron-builder`):**
+  - Añadidos [`apps/desktop/electron/main.cjs`](../apps/desktop/electron/main.cjs), [`preload.cjs`](../apps/desktop/electron/preload.cjs), [`desktopBridge.ts`](../apps/desktop/src/services/desktopBridge.ts) y lanzador [`Abrir-Tlalnestudio.bat`](../Abrir-Tlalnestudio.bat).
+  - Genera el binario independiente `apps/desktop/release/win-unpacked/Tlalnestudio.exe` sin requerir navegador web ni compilador C++ MSVC.
+  - Auto-arranca y cierra en segundo plano el worker local de FFmpeg/IA (`127.0.0.1:8765`) sin ventana de consola (`windowsHide: true`).
+  - Diálogos nativos de Windows (`openMediaFiles` con ingesta directa por ruta sin copia HTTP, `openProjectFile`, `saveTextFile`, `revealPath`).
+  - Rutas relativas `./brand/...` en `vite.config.ts` (`base: './'`) e `index.html` para cargar fuentes e iconos pixel art desde `file://`.
+- **Ingeniería inversa / importador nativo de Premiere Pro (`.prproj`):**
+  - Implementado `import_prproj` en [`interop.py`](../services/media-ai-worker/src/tlalne_worker/interop.py) que descomprime proyectos `.prproj` (`gzip` + `<PremiereData>` XML, ticks `254,016,000,000 / s`) y los integra en `/api/interop/import-file` y el botón **Abrir**.
+- **Correcciones derivadas de la auditoría UX real con video e imagen (`docs/AUDITORIA_UX_PREMIERE.md`):**
+  - Nuevo **Monitor de Origen (`SourceMonitor.tsx`)** con puntos `In/Out` e inserción selectiva `V+A` / `Solo V` / `Solo A`.
+  - **Drag & drop** desde `MediaBin` hacia cualquier pista de `TimelinePanel` con guía visual Cian `#3FE0D0`, miniaturas *filmstrip*, zoom `Ctrl + Rueda` y **menú contextual clic derecho** en clips.
+  - Plantillas `G1` ahora evitan solapamiento automático, son **arrastrables y recortables** en el Timeline y **reposicionables con el mouse directo** en el Monitor de Programa.
+  - **Monitor de Programa** mejorado con barra *scrubber*, zoom (`Ajustar/50%/100%/150%`) y preview en vivo `<canvas>` de **Pixel Art Dialéktico** y **LUTs `.cube`** también en imágenes (`ImageLayer`).
+  - **Inspector contextual:** cambia automáticamente a `Audio` al elegir clips de audio, oculta `Velocidad/Reversa` en imágenes, corrige el objetivo de la pestaña `IA` (usa estrictamente el clip seleccionado) y organiza `FX` en acordeones colapsables.
+  - **Espacios de trabajo tipo Premiere** (`Edición`, `Color`, `Audio`, `Subtítulos`, `IA Fondo`), **paneles redimensionables por arrastre** y `user-select: none` sobre la interfaz.
+  - **Modal de exportación** con presets (`1080p`, `720p`, `4K`, `9:16 Reels`, `4:5 Feed`), selector de FPS, estimación de peso y botón nativo **«Abrir carpeta del MP4»**.
+- Documentación añadida en [docs/AUDITORIA_UX_PREMIERE.md](AUDITORIA_UX_PREMIERE.md) y actualizados `README.md`, `docs/SETUP.md` y `docs/ARQUITECTURA.md`.
+
+### Verificación ejecutada (v0.5.0)
+- `pnpm --dir apps/desktop typecheck`: OK (0 errores).
+- `pnpm --dir apps/desktop test` (`vitest run`): **16/16 pruebas PASSED** (incluye colocación sin colisiones en `G1`, inserción `In/Out` de Source Monitor y duplicación de clips).
+- `pnpm --dir apps/desktop build:exe`: OK (`apps/desktop/release/win-unpacked/Tlalnestudio.exe` generado y probado en arranque real de escritorio con ventana nativa y worker saludable).
+- `uv run --directory services/media-ai-worker pytest -v`: **10/10 pruebas PASSED en 5.28 s, 0 advertencias** (incluye prueba real de `.prproj` comprimido con gzip).
+
 ## [0.4.0-dev] · 2026-12-31
 
 ### Fase 6 — Interoperabilidad, plantillas Códice Pixel, atajos y laboratorio Blood

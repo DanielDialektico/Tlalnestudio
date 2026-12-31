@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import uuid
 import xml.etree.ElementTree as ET
@@ -8,6 +9,8 @@ from urllib.parse import quote, unquote, urlparse
 from xml.dom import minidom
 
 from .models import MediaAsset, ProjectSettings, TimelineClip, TlalneProject, Track
+
+PREMIERE_TICKS_PER_SECOND = 254_016_000_000.0
 
 
 def _rational_time(seconds: float, rate: float) -> dict:
@@ -476,3 +479,132 @@ def export_edl(project: TlalneProject) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+# --- 4. Adobe Premiere Pro (.prproj — gzipped XML <PremiereData>) ---
+
+def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro") -> TlalneProject:
+    """
+    Parser inspirado en proyectos open source (py-premiere / prproj-rs):
+    Un archivo .prproj de Adobe Premiere Pro es un XML comprimido con gzip
+    con raíz <PremiereData>, donde tiempos internos usan ticks (254016000000 / s).
+    """
+    if raw_bytes[:2] == b"\x1f\x8b":
+        xml_text = gzip.decompress(raw_bytes).decode("utf-8", errors="ignore")
+    else:
+        xml_text = raw_bytes.decode("utf-8", errors="ignore")
+
+    root = ET.fromstring(xml_text)
+
+    # Mapear nodos por ObjectID / ObjectUID para resolver referencias
+    nodes_by_id: dict[str, ET.Element] = {}
+    for el in root:
+        oid = el.attrib.get("ObjectID") or el.attrib.get("ObjectUID")
+        if oid:
+            nodes_by_id[oid] = el
+
+    # Extraer medios (<Media> con <FilePath>)
+    assets_by_path: dict[str, MediaAsset] = {}
+    media_id_to_asset: dict[str, MediaAsset] = {}
+    for el in root.findall(".//Media"):
+        fpath = el.findtext("FilePath") or el.findtext("ActualMediaFilePath")
+        if not fpath:
+            continue
+        title = el.findtext("Title") or Path(fpath).name
+        ext = Path(fpath).suffix.lower()
+        is_img = ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        is_aud = ext in {".wav", ".mp3", ".aac", ".m4a", ".flac"}
+        kind = "image" if is_img else "audio" if is_aud else "video"
+        if fpath not in assets_by_path:
+            assets_by_path[fpath] = MediaAsset(
+                id=f"prp_{uuid.uuid4().hex[:8]}",
+                name=title,
+                kind=kind,  # type: ignore[arg-type]
+                sourcePath=fpath,
+                durationSec=5.0,
+                width=None if is_aud else 1920,
+                height=None if is_aud else 1080,
+                fps=None if is_aud else 30.0,
+                hasVideo=not is_aud,
+                hasAudio=not is_img,
+            )
+        oid = el.attrib.get("ObjectID") or el.attrib.get("ObjectUID")
+        if oid:
+            media_id_to_asset[oid] = assets_by_path[fpath]
+
+    # Extraer nombre de secuencia principal
+    seq_el = root.find(".//Sequence")
+    seq_name = (seq_el.findtext("Name") if seq_el is not None else None) or fallback_name
+
+    # Extraer clips de pista (<VideoClipTrackItem> y <AudioClipTrackItem>)
+    clips: list[TimelineClip] = []
+    for tag, track_id, kind in (
+        ("VideoClipTrackItem", "v1", "video"),
+        ("AudioClipTrackItem", "a1", "audio"),
+    ):
+        for item in root.findall(f".//{tag}"):
+            ti_node = item.find(".//TrackItem")
+            ti = ti_node if ti_node is not None else item
+            start_ticks = float(ti.findtext("Start") or 0.0)
+            end_ticks = float(ti.findtext("End") or 0.0)
+            start_sec = round(start_ticks / PREMIERE_TICKS_PER_SECOND, 3)
+            end_sec = round(end_ticks / PREMIERE_TICKS_PER_SECOND, 3)
+            dur_sec = round(max(0.1, end_sec - start_sec), 3) if end_sec > start_sec else 2.0
+
+            subclip = item.find(".//SubClip")
+            clip_name = (subclip.findtext("Name") if subclip is not None else None) or item.findtext("Name") or "Premiere Clip"
+
+            # Asociar al primer medio coincidente por nombre o disponible
+            matched_asset = next(
+                (a for a in assets_by_path.values() if a.name == clip_name or Path(a.name).stem == Path(clip_name).stem),
+                next(iter(assets_by_path.values()), None),
+            )
+            if matched_asset is None:
+                matched_asset = MediaAsset(
+                    id=f"prp_{uuid.uuid4().hex[:8]}",
+                    name=clip_name,
+                    kind=kind,  # type: ignore[arg-type]
+                    sourcePath=clip_name,
+                    durationSec=dur_sec,
+                    hasVideo=kind == "video",
+                    hasAudio=kind == "audio",
+                )
+                assets_by_path[clip_name] = matched_asset
+
+            in_ticks = float(item.findtext(".//InPoint") or 0.0)
+            out_ticks = float(item.findtext(".//OutPoint") or 0.0)
+            src_in = round(in_ticks / PREMIERE_TICKS_PER_SECOND, 3) if in_ticks > 0 else 0.0
+            src_out = round(out_ticks / PREMIERE_TICKS_PER_SECOND, 3) if out_ticks > in_ticks else round(src_in + dur_sec, 3)
+            matched_asset.durationSec = max(matched_asset.durationSec, src_out)
+
+            clips.append(
+                TimelineClip(
+                    id=f"clip_{uuid.uuid4().hex[:8]}",
+                    assetId=matched_asset.id,
+                    trackId=track_id,
+                    kind=kind,  # type: ignore[arg-type]
+                    name=clip_name,
+                    startSec=start_sec,
+                    durationSec=dur_sec,
+                    sourceInSec=src_in,
+                    sourceOutSec=src_out,
+                )
+            )
+
+    tracks = [
+        Track(id="v2", name="V2", kind="video", order=2),
+        Track(id="v1", name="V1", kind="video", order=1),
+        Track(id="s1", name="S1", kind="subtitle", order=1),
+        Track(id="a1", name="A1", kind="audio", order=1),
+        Track(id="a2", name="A2", kind="audio", order=2),
+    ]
+
+    return TlalneProject(
+        schemaVersion="1.3.0",
+        id=f"proj_{uuid.uuid4().hex[:8]}",
+        name=seq_name,
+        settings=ProjectSettings(width=1920, height=1080, fps=30.0, sampleRate=48000),
+        assets=list(assets_by_path.values()),
+        tracks=tracks,
+        clips=clips,
+    )

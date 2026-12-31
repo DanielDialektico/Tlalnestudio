@@ -166,6 +166,9 @@ interface EditorState {
   future: TlalneProject[];
   selectedClipId: string | null;
   selectedOverlayId: string | null;
+  sourceAssetId: string | null;
+  sourceInSec: number;
+  sourceOutSec: number;
   playheadSec: number;
   isPlaying: boolean;
   playbackRate: number;
@@ -185,6 +188,8 @@ interface EditorState {
 
   setSelectedClipId: (clipId: string | null) => void;
   setSelectedOverlayId: (overlayId: string | null) => void;
+  openInSourceMonitor: (assetId: string | null) => void;
+  setSourceRange: (inSec: number, outSec: number) => void;
   setPlayheadSec: (sec: number) => void;
   setIsPlaying: (playing: boolean) => void;
   setPlaybackRate: (rate: number) => void;
@@ -200,6 +205,17 @@ interface EditorState {
   toggleTrackFlag: (trackId: string, flag: 'muted' | 'solo' | 'locked' | 'visible') => void;
 
   addClipToTrack: (assetId: string, preferredTrackId?: string, startSec?: number) => void;
+  insertClipRange: (
+    assetId: string,
+    opts?: {
+      trackId?: string;
+      startSec?: number;
+      sourceInSec?: number;
+      sourceOutSec?: number;
+      mode?: 'both' | 'video' | 'audio';
+    }
+  ) => void;
+  duplicateClip: (clipId: string) => void;
   moveClip: (clipId: string, newStartSec: number, newTrackId?: string) => void;
   trimClipStart: (clipId: string, newStartSec: number) => void;
   trimClipEnd: (clipId: string, newEndSec: number) => void;
@@ -281,6 +297,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   future: [],
   selectedClipId: null,
   selectedOverlayId: null,
+  sourceAssetId: null,
+  sourceInSec: 0,
+  sourceOutSec: 0,
   playheadSec: 0,
   isPlaying: false,
   playbackRate: 1,
@@ -362,6 +381,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setSelectedClipId: (selectedClipId) => set({ selectedClipId, selectedOverlayId: selectedClipId ? null : get().selectedOverlayId }),
   setSelectedOverlayId: (selectedOverlayId) => set({ selectedOverlayId, selectedClipId: selectedOverlayId ? null : get().selectedClipId }),
+  openInSourceMonitor: (assetId) =>
+    set((state) => {
+      if (!assetId) return { sourceAssetId: null, sourceInSec: 0, sourceOutSec: 0 };
+      const asset = state.project.assets.find((a) => a.id === assetId);
+      if (!asset) return state;
+      return {
+        sourceAssetId: asset.id,
+        sourceInSec: 0,
+        sourceOutSec: Math.max(asset.durationSec || 5, MIN_CLIP_SEC),
+        statusMessage: `Monitor de Origen: ${asset.name}`,
+      };
+    }),
+  setSourceRange: (inSec, outSec) =>
+    set((state) => {
+      const asset = state.project.assets.find((a) => a.id === state.sourceAssetId);
+      const maxDur = Math.max(asset?.durationSec || 5, MIN_CLIP_SEC);
+      const safeIn = roundSec(Math.max(0, Math.min(inSec, maxDur - MIN_CLIP_SEC)));
+      const safeOut = roundSec(Math.max(safeIn + MIN_CLIP_SEC, Math.min(outSec, maxDur)));
+      return { sourceInSec: safeIn, sourceOutSec: safeOut };
+    }),
   setPlayheadSec: (sec) => set({ playheadSec: roundSec(sec) }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   setPlaybackRate: (playbackRate) => set({ playbackRate }),
@@ -419,21 +458,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       },
     })),
 
-  addClipToTrack: (assetId, preferredTrackId, startSec) =>
+  addClipToTrack: (assetId, preferredTrackId, startSec) => {
+    get().insertClipRange(assetId, { trackId: preferredTrackId, startSec, mode: 'both' });
+  },
+
+  insertClipRange: (assetId, opts = {}) =>
     set((state) => {
       const asset = state.project.assets.find((a) => a.id === assetId);
       if (!asset) return state;
 
+      const mode = opts.mode ?? 'both';
       const defaultVideoTrack =
-        state.project.tracks.find((t) => t.id === preferredTrackId && t.kind === 'video') ||
+        state.project.tracks.find((t) => t.id === opts.trackId && t.kind === 'video') ||
         state.project.tracks.find((t) => t.id === 'v1' && t.kind === 'video') ||
         state.project.tracks.find((t) => t.kind === 'video');
       const defaultAudioTrack =
-        state.project.tracks.find((t) => t.id === preferredTrackId && t.kind === 'audio') ||
+        state.project.tracks.find((t) => t.id === opts.trackId && t.kind === 'audio') ||
         state.project.tracks.find((t) => t.id === 'a1' && t.kind === 'audio') ||
         state.project.tracks.find((t) => t.kind === 'audio');
 
-      const duration = Math.max(asset.durationSec || 5, MIN_CLIP_SEC);
+      const totalAssetDur = Math.max(asset.durationSec || 5, MIN_CLIP_SEC);
+      const srcIn = roundSec(Math.max(0, opts.sourceInSec ?? 0));
+      const srcOut = roundSec(Math.max(srcIn + MIN_CLIP_SEC, Math.min(totalAssetDur, opts.sourceOutSec ?? totalAssetDur)));
+      const duration = roundSec(Math.max(MIN_CLIP_SEC, srcOut - srcIn));
+
       const trackEnd = (trackId: string) =>
         state.project.clips
           .filter((c) => c.trackId === trackId)
@@ -441,11 +489,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       const newClips: TimelineClip[] = [];
       let selectedId: string | null = null;
+      const wantVideo = (mode === 'both' || mode === 'video') && (asset.kind === 'video' || asset.kind === 'image');
+      const wantAudio = (mode === 'both' || mode === 'audio') && (asset.kind === 'audio' || (asset.kind === 'video' && asset.hasAudio));
 
-      if ((asset.kind === 'video' || asset.kind === 'image') && defaultVideoTrack) {
-        const start = roundSec(startSec ?? trackEnd(defaultVideoTrack.id));
+      if (wantVideo && defaultVideoTrack) {
+        const start = roundSec(opts.startSec ?? trackEnd(defaultVideoTrack.id));
         const vClipId = makeId('clip_v');
-        const aClipId = asset.kind === 'video' && asset.hasAudio && defaultAudioTrack ? makeId('clip_a') : null;
+        const aClipId = wantAudio && defaultAudioTrack ? makeId('clip_a') : null;
 
         newClips.push({
           id: vClipId,
@@ -455,8 +505,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           name: asset.name,
           startSec: start,
           durationSec: duration,
-          sourceInSec: 0,
-          sourceOutSec: duration,
+          sourceInSec: srcIn,
+          sourceOutSec: srcOut,
           linkedClipId: aClipId,
           speed: 1,
           ...makeDefaultClipFields(),
@@ -472,26 +522,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             name: `${asset.name} (Audio)`,
             startSec: start,
             durationSec: duration,
-            sourceInSec: 0,
-            sourceOutSec: duration,
+            sourceInSec: srcIn,
+            sourceOutSec: srcOut,
             linkedClipId: vClipId,
             speed: 1,
             ...makeDefaultClipFields(),
           });
         }
-      } else if (asset.kind === 'audio' && defaultAudioTrack) {
-        const start = roundSec(startSec ?? trackEnd(defaultAudioTrack.id));
+      } else if (wantAudio && defaultAudioTrack) {
+        const start = roundSec(opts.startSec ?? trackEnd(defaultAudioTrack.id));
         const aClipId = makeId('clip_a');
         newClips.push({
           id: aClipId,
           assetId: asset.id,
           trackId: defaultAudioTrack.id,
           kind: 'audio',
-          name: asset.name,
+          name: asset.kind === 'video' ? `${asset.name} (Audio)` : asset.name,
           startSec: start,
           durationSec: duration,
-          sourceInSec: 0,
-          sourceOutSec: duration,
+          sourceInSec: srcIn,
+          sourceOutSec: srcOut,
           linkedClipId: null,
           speed: 1,
           ...makeDefaultClipFields(),
@@ -504,7 +554,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return {
         ...pushHistory(state, { ...state.project, clips: [...state.project.clips, ...newClips] }),
         selectedClipId: selectedId,
-        statusMessage: `Añadido al timeline: ${asset.name}`,
+        selectedOverlayId: null,
+        statusMessage: `Insertado en timeline: ${asset.name}`,
+      };
+    }),
+
+  duplicateClip: (clipId) =>
+    set((state) => {
+      const target = state.project.clips.find((c) => c.id === clipId);
+      if (!target) return state;
+      const start = roundSec(target.startSec + target.durationSec);
+      const copy: TimelineClip = {
+        ...cloneClip(target),
+        id: makeId('clip_dup'),
+        startSec: start,
+        linkedClipId: null,
+      };
+      return {
+        ...pushHistory(state, { ...state.project, clips: [...state.project.clips, copy] }),
+        selectedClipId: copy.id,
+        statusMessage: `Duplicado: ${target.name}`,
       };
     }),
 
@@ -1018,6 +1087,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   addOverlayFromTemplate: (kind, startSec) =>
     set((state) => {
       const tpl = GRAPHIC_TEMPLATES.find((t) => t.kind === kind) ?? GRAPHIC_TEMPLATES[0];
+      const existing = state.project.overlays ?? [];
+      let candidateStart = roundSec(startSec ?? state.playheadSec);
+      const dur = tpl.defaultDurationSec;
+      // Evita solapamientos destructivos en G1 desplazando tras el bloque colindante
+      let safety = 0;
+      while (safety < 40) {
+        const conflict = existing.find(
+          (o) => candidateStart < o.startSec + o.durationSec - 0.01 && candidateStart + dur > o.startSec + 0.01
+        );
+        if (!conflict) break;
+        candidateStart = roundSec(conflict.startSec + conflict.durationSec + 0.1);
+        safety += 1;
+      }
       const ov: GraphicOverlay = {
         id: makeId('ov'),
         kind: tpl.kind,
@@ -1025,8 +1107,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         subtitle: tpl.defaultSubtitle,
         character: tpl.defaultCharacter,
         accentColor: tpl.defaultAccent,
-        startSec: roundSec(startSec ?? state.playheadSec),
-        durationSec: tpl.defaultDurationSec,
+        startSec: candidateStart,
+        durationSec: dur,
         x: 0,
         y: 0,
         scale: 1,
@@ -1034,11 +1116,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return {
         ...pushHistory(state, {
           ...state.project,
-          overlays: [...(state.project.overlays ?? []), ov],
+          overlays: [...existing, ov],
         }),
         selectedOverlayId: ov.id,
         selectedClipId: null,
-        statusMessage: `Plantilla añadida: ${tpl.label}`,
+        statusMessage: `Plantilla añadida en ${candidateStart.toFixed(1)}s: ${tpl.label}`,
       };
     }),
 

@@ -96,6 +96,24 @@ export async function uploadMediaToWorker(file: File): Promise<MediaAsset> {
     throw new Error(text || `Error importando ${file.name}`);
   }
   const asset = (await res.json()) as MediaAsset;
+  return await hydrateAssetWaveform(asset);
+}
+
+export async function importMediaPathToWorker(filePath: string): Promise<MediaAsset> {
+  const res = await fetch(`${WORKER_BASE_URL}/api/media/import-path`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `Error importando ${filePath}`);
+  }
+  const asset = (await res.json()) as MediaAsset;
+  return await hydrateAssetWaveform(asset);
+}
+
+async function hydrateAssetWaveform(asset: MediaAsset): Promise<MediaAsset> {
   if (asset.waveformUrl) {
     try {
       const wfRes = await fetch(resolveWorkerUrl(asset.waveformUrl)!);

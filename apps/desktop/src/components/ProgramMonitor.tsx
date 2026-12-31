@@ -1,8 +1,64 @@
-import { useEffect, useMemo, useRef, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { applyLutToImageData, parseCubeLut, type CubeLutData } from '../engine/cubeLut';
 import { evaluateClipStateAtTime } from '../engine/keyframes';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
-import { resolveWorkerUrl } from '../services/workerClient';
-import { formatTimecode, type SafeGuideMode, type TimelineClip } from '../types/project';
+import { fetchLutContent, resolveWorkerUrl } from '../services/workerClient';
+import { formatTimecode, type GraphicOverlay, type SafeGuideMode, type TimelineClip } from '../types/project';
+
+const lutCache = new Map<string, CubeLutData | null>();
+
+function useLoadedLut(lutId: string | null | undefined): CubeLutData | null {
+  const [lut, setLut] = useState<CubeLutData | null>(() => (lutId ? lutCache.get(lutId) ?? null : null));
+
+  useEffect(() => {
+    if (!lutId) {
+      setLut(null);
+      return;
+    }
+    if (lutCache.has(lutId)) {
+      setLut(lutCache.get(lutId) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void fetchLutContent(lutId).then((txt) => {
+      const parsed = txt ? parseCubeLut(txt) : null;
+      lutCache.set(lutId, parsed);
+      if (!cancelled) setLut(parsed);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lutId]);
+
+  return lut;
+}
+
+function applyCanvasPixelArtAndLut(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  pixelArtEnabled: boolean,
+  colorLevels: number,
+  lut: CubeLutData | null,
+  lutIntensity: number
+) {
+  if (!pixelArtEnabled && !lut) return;
+  const img = ctx.getImageData(0, 0, w, h);
+  if (lut) {
+    applyLutToImageData(img, lut, lutIntensity);
+  }
+  if (pixelArtEnabled) {
+    const levels = Math.max(4, Math.min(32, colorLevels));
+    const step = 255 / (levels - 1);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.round(d[i] / step) * step;
+      d[i + 1] = Math.round(d[i + 1] / step) * step;
+      d[i + 2] = Math.round(d[i + 2] / step) * step;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
 
 function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
   const localTime = Math.max(0, playheadSec - clip.startSec);
@@ -17,7 +73,6 @@ function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
   let clipPath: string | undefined;
   let extraBlur = 0;
 
-  // Transición de entrada
   const tin = clip.transitionIn;
   if (tin && tin.type !== 'none' && state.inProgress < 1) {
     const p = state.inProgress;
@@ -37,7 +92,6 @@ function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
     }
   }
 
-  // Transición de salida
   const tout = clip.transitionOut;
   if (tout && tout.type !== 'none' && state.outProgress < 1) {
     const p = state.outProgress;
@@ -57,7 +111,6 @@ function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
     }
   }
 
-  // Recorte (Crop)
   const crop = fx?.crop;
   if (!clipPath && crop && (crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0)) {
     clipPath = `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`;
@@ -90,14 +143,45 @@ function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
 }
 
 function computeSourceTime(clip: TimelineClip, playheadSec: number): number {
-  if (clip.freezeFrameSec !== null && clip.freezeFrameSec !== undefined) {
-    return clip.freezeFrameSec;
-  }
+  if (clip.freezeFrameSec !== null && clip.freezeFrameSec !== undefined) return clip.freezeFrameSec;
   const localElapsed = Math.max(0, playheadSec - clip.startSec) * clip.speed;
-  if (clip.reversed) {
-    return Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed);
-  }
+  if (clip.reversed) return Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed);
   return clip.sourceInSec + localElapsed;
+}
+
+function ImageLayer({ clip, src, playheadSec }: { clip: TimelineClip; src: string; playheadSec: number }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lut = useLoadedLut(clip.color?.lutId);
+  const isPixelArt = Boolean(clip.effects?.pixelArt?.enabled);
+  const needsCanvas = isPixelArt || lut !== null;
+  const { style } = computeClipPresentation(clip, playheadSec);
+
+  useEffect(() => {
+    if (!needsCanvas) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const targetW = isPixelArt ? Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth)) : Math.min(720, img.naturalWidth || 640);
+      const aspect = (img.naturalHeight || 360) / (img.naturalWidth || 640);
+      const targetH = Math.max(68, Math.round(targetW * aspect));
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = !isPixelArt;
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      applyCanvasPixelArtAndLut(ctx, targetW, targetH, isPixelArt, clip.effects.pixelArt.colorLevels, lut, clip.color?.lutIntensity ?? 1);
+    };
+    img.src = src;
+  }, [needsCanvas, src, isPixelArt, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels, lut, clip.color?.lutIntensity]);
+
+  if (needsCanvas) {
+    return <canvas ref={canvasRef} className={`tl-monitor-layer ${isPixelArt ? 'dk-pixel-icon' : ''}`} style={style} />;
+  }
+  return <img src={src} alt={clip.name} className="tl-monitor-layer" style={style} />;
 }
 
 function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
@@ -108,9 +192,11 @@ function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
   playbackRate: number;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
-  const pixelCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lut = useLoadedLut(clip.color?.lutId);
   const sourceTime = computeSourceTime(clip, playheadSec);
   const isPixelArt = Boolean(clip.effects?.pixelArt?.enabled);
+  const needsCanvas = isPixelArt || lut !== null;
 
   useEffect(() => {
     const el = ref.current;
@@ -130,14 +216,13 @@ function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
     }
   }, [sourceTime, isPlaying, playbackRate, clip.speed, clip.reversed, clip.freezeFrameSec]);
 
-  // Preview en vivo del Shader Pixel Art Dialéktico (baja resolución + cuantización de paleta)
   useEffect(() => {
-    if (!isPixelArt) return;
+    if (!needsCanvas) return;
     const el = ref.current;
-    const canvas = pixelCanvasRef.current;
+    const canvas = fxCanvasRef.current;
     if (!el || !canvas || el.readyState < 2) return;
 
-    const targetW = Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth));
+    const targetW = isPixelArt ? Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth)) : Math.min(640, el.videoWidth || 640);
     const aspect = (el.videoHeight || 360) / (el.videoWidth || 640);
     const targetH = Math.max(68, Math.round(targetW * aspect));
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -146,28 +231,18 @@ function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
     }
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = !isPixelArt;
     ctx.drawImage(el, 0, 0, targetW, targetH);
-
-    const levels = Math.max(4, Math.min(32, clip.effects.pixelArt.colorLevels));
-    const step = 255 / (levels - 1);
-    const img = ctx.getImageData(0, 0, targetW, targetH);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      d[i] = Math.round(d[i] / step) * step;
-      d[i + 1] = Math.round(d[i + 1] / step) * step;
-      d[i + 2] = Math.round(d[i + 2] / step) * step;
-    }
-    ctx.putImageData(img, 0, 0);
-  }, [isPixelArt, playheadSec, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels]);
+    applyCanvasPixelArtAndLut(ctx, targetW, targetH, isPixelArt, clip.effects.pixelArt.colorLevels, lut, clip.color?.lutIntensity ?? 1);
+  }, [needsCanvas, isPixelArt, lut, playheadSec, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels, clip.color?.lutIntensity]);
 
   const { style } = computeClipPresentation(clip, playheadSec);
 
-  if (isPixelArt) {
+  if (needsCanvas) {
     return (
       <>
         <video ref={ref} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
-        <canvas ref={pixelCanvasRef} className="tl-monitor-layer dk-pixel-icon" style={style} />
+        <canvas ref={fxCanvasRef} className={`tl-monitor-layer ${isPixelArt ? 'dk-pixel-icon' : ''}`} style={style} />
       </>
     );
   }
@@ -286,7 +361,6 @@ function AudioLayer({ clip, src, playheadSec, isPlaying, playbackRate, muted, ma
     ? Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed * clip.speed)
     : clip.sourceInSec + localElapsed * clip.speed;
 
-  // Aplicar fades de audio
   let fadeMult = 1;
   if (clip.audio.fadeInSec > 0.02 && localElapsed < clip.audio.fadeInSec) {
     fadeMult *= Math.min(1, localElapsed / clip.audio.fadeInSec);
@@ -326,12 +400,21 @@ export function ProgramMonitor() {
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const playbackRate = useEditorStore((s) => s.playbackRate);
   const safeGuide = useEditorStore((s) => s.safeGuide);
+  const selectedOverlayId = useEditorStore((s) => s.selectedOverlayId);
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
   const setIsPlaying = useEditorStore((s) => s.setIsPlaying);
   const setPlaybackRate = useEditorStore((s) => s.setPlaybackRate);
   const setSafeGuide = useEditorStore((s) => s.setSafeGuide);
+  const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
+  const updateOverlay = useEditorStore((s) => s.updateOverlay);
 
-  const duration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues), [project.clips, project.subtitleCues]);
+  const [monitorZoom, setMonitorZoom] = useState<'fit' | '50' | '100' | '150'>('fit');
+
+  const duration = useMemo(() => {
+    const base = getProjectDuration(project.clips, project.subtitleCues);
+    const maxOv = (project.overlays ?? []).reduce((m, o) => Math.max(m, o.startSec + o.durationSec), 0);
+    return Math.max(base, maxOv);
+  }, [project.clips, project.subtitleCues, project.overlays]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -387,10 +470,13 @@ export function ProgramMonitor() {
   const subStyle = project.subtitleStyle;
   const aspectRatio = `${project.settings.width} / ${project.settings.height}`;
 
-  const frameStyle = {
+  const zoomScale = monitorZoom === 'fit' ? 1 : Number(monitorZoom) / 100;
+  const frameStyle: CSSProperties = {
     aspectRatio,
     height: project.settings.height > project.settings.width ? '100%' : 'auto',
     width: project.settings.height > project.settings.width ? 'auto' : '100%',
+    transform: zoomScale !== 1 ? `scale(${zoomScale})` : undefined,
+    transformOrigin: 'center center',
   };
 
   const subtitlePosStyle =
@@ -405,6 +491,27 @@ export function ProgramMonitor() {
     setPlayheadSec(Math.max(0, playheadSec + dir * step));
   };
 
+  const startOverlayDrag = (e: ReactPointerEvent<HTMLDivElement>, ov: GraphicOverlay) => {
+    e.stopPropagation();
+    setSelectedOverlayId(ov.id);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const origX = ov.x;
+    const origY = ov.y;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - sx) * 2.2;
+      const dy = (ev.clientY - sy) * 2.2;
+      updateOverlay(ov.id, { x: Math.round(origX + dx), y: Math.round(origY + dy) });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   return (
     <section className="tl-monitor">
       <div className="tl-panel-header">
@@ -415,13 +522,24 @@ export function ProgramMonitor() {
           </span>
           <select
             className="tl-select"
+            aria-label="Zoom del monitor"
+            value={monitorZoom}
+            onChange={(e) => setMonitorZoom(e.target.value as typeof monitorZoom)}
+          >
+            <option value="fit">Ajustar</option>
+            <option value="50">50%</option>
+            <option value="100">100%</option>
+            <option value="150">150%</option>
+          </select>
+          <select
+            className="tl-select"
             aria-label="Guía de zona segura"
             value={safeGuide}
             onChange={(e) => setSafeGuide(e.target.value as SafeGuideMode)}
           >
             <option value="none">Sin guía</option>
             <option value="title">Title Safe (90%)</option>
-            <option value="stories">Stories Dialéktico (y=210..1640)</option>
+            <option value="stories">Stories Dialéktico</option>
             <option value="feed">Feed 4:5 margen</option>
           </select>
         </div>
@@ -434,8 +552,7 @@ export function ProgramMonitor() {
             const src = resolveWorkerUrl(asset?.streamUrl ?? asset?.localObjectUrl);
             if (!src) return null;
             if (clip.kind === 'image') {
-              const { style } = computeClipPresentation(clip, playheadSec);
-              return <img key={clip.id} src={src} alt={clip.name} className="tl-monitor-layer" style={style} />;
+              return <ImageLayer key={clip.id} clip={clip} src={src} playheadSec={playheadSec} />;
             }
             const alphaSrc = clip.matting?.enabled ? resolveWorkerUrl(clip.matting.alphaUrl) : null;
             if (alphaSrc) {
@@ -487,7 +604,7 @@ export function ProgramMonitor() {
                 color: 'var(--gris)',
               }}
             >
-              <img src="/brand/isotipo-ia.svg" alt="" width={40} height={40} style={{ opacity: 0.28 }} />
+              <img src="./brand/isotipo-ia.svg" alt="" width={40} height={40} style={{ opacity: 0.28 }} />
               <span style={{ fontFamily: 'var(--font-pixel)', fontSize: 13 }}>Sin imagen en este fotograma</span>
             </div>
           )}
@@ -506,18 +623,21 @@ export function ProgramMonitor() {
             return (
               <div
                 key={ov.id}
-                className={`tl-overlay-preview tl-overlay-preview--${ov.kind}`}
+                className={`tl-overlay-preview tl-overlay-preview--${ov.kind} ${selectedOverlayId === ov.id ? 'selected' : ''}`}
                 style={{
                   borderLeftColor: ov.accentColor,
                   borderBottomColor: ov.accentColor,
                   transform: `translate(${ov.x * 0.4}px, ${ov.y * 0.4}px) scale(${ov.scale})`,
                 }}
+                title="Arrastra para mover esta plantilla en el encuadre"
+                onPointerDown={(e) => startOverlayDrag(e, ov)}
               >
                 {charFile && (
                   <img
-                    src={`/brand/characters/${charFile}`}
+                    src={`./brand/characters/${charFile}`}
                     alt={ov.character}
                     className="dk-pixel-icon tl-overlay-char"
+                    draggable={false}
                   />
                 )}
                 <div>
@@ -595,6 +715,20 @@ export function ProgramMonitor() {
             );
           })}
         </div>
+      </div>
+
+      {/* Barra de scrub directa del Monitor de Programa */}
+      <div className="tl-monitor-scrub-row">
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, duration)}
+          step={0.03}
+          value={Math.min(Math.max(1, duration), playheadSec)}
+          onChange={(e) => setPlayheadSec(Number(e.target.value))}
+          aria-label="Scrub de programa"
+          className="tl-monitor-scrubber"
+        />
       </div>
 
       <div className="tl-transport">

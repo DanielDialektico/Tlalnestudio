@@ -1,15 +1,20 @@
 import { useRef } from 'react';
 import { useEditorStore } from '../store/editorStore';
+import { getDesktopApi } from '../services/desktopBridge';
 import { exportInteropProject, importInteropFile, type WorkerHealth } from '../services/workerClient';
 import { ASPECT_PRESETS, type TlalneProject } from '../types/project';
 
+export type WorkspaceTab = 'editing' | 'color' | 'audio' | 'subtitles' | 'ai';
+
 interface TopBarProps {
   health: WorkerHealth | null;
+  workspace: WorkspaceTab;
+  onSelectWorkspace: (ws: WorkspaceTab) => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
 }
 
-export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
+export function TopBar({ health, workspace, onSelectWorkspace, onOpenExport, onOpenShortcuts }: TopBarProps) {
   const project = useEditorStore((s) => s.project);
   const setProjectName = useEditorStore((s) => s.setProjectName);
   const updateSettings = useEditorStore((s) => s.updateSettings);
@@ -23,7 +28,13 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
     ASPECT_PRESETS.find((p) => p.width === project.settings.width && p.height === project.settings.height)?.id ??
     'youtube-1080';
 
-  const downloadText = (content: string, filename: string, mime = 'text/plain;charset=utf-8') => {
+  const saveText = async (content: string, filename: string, mime = 'text/plain;charset=utf-8') => {
+    const desktop = getDesktopApi();
+    if (desktop) {
+      const saved = await desktop.saveTextFile({ defaultName: filename, content });
+      if (saved) setStatusMessage(`Guardado en: ${saved}`);
+      return;
+    }
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -31,26 +42,39 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+    setStatusMessage(`Archivo guardado: ${filename}`);
   };
 
   const handleSave = () => {
     const safe = project.name.toLowerCase().replace(/[^a-z0-9-_]+/g, '_') || 'proyecto';
-    downloadText(serializeProject(), `${safe}.tlalne`, 'application/json');
-    setStatusMessage(`Proyecto guardado: ${safe}.tlalne`);
+    void saveText(serializeProject(), `${safe}.tlalne`, 'application/json');
+  };
+
+  const handleOpenClick = async () => {
+    const desktop = getDesktopApi();
+    if (desktop) {
+      const picked = await desktop.openProjectFile();
+      if (!picked) return;
+      const bytes = Uint8Array.from(atob(picked.base64), (c) => c.charCodeAt(0));
+      const file = new File([bytes], picked.name);
+      await handleOpenFile(file);
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   const handleOpenFile = async (file: File | undefined) => {
     if (!file) return;
     const lower = file.name.toLowerCase();
     try {
-      if (lower.endsWith('.otio') || lower.endsWith('.xml')) {
+      if (lower.endsWith('.otio') || lower.endsWith('.xml') || lower.endsWith('.prproj')) {
         if (!health) {
-          setStatusMessage('Enciende el worker local para importar secuencias .otio / Premiere .xml.');
+          setStatusMessage('Enciende el worker local para importar .otio / Premiere .xml / .prproj.');
           return;
         }
         const imported = await importInteropFile(file);
         loadProject(imported);
-        setStatusMessage(`Importada secuencia: ${imported.name}`);
+        setStatusMessage(`Importado proyecto: ${imported.name}`);
         return;
       }
       const parsed = JSON.parse(await file.text()) as TlalneProject;
@@ -70,8 +94,7 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
       const fmt = format as 'otio' | 'xml' | 'edl';
       const content = await exportInteropProject(project, fmt);
       const safe = project.name.toLowerCase().replace(/[^a-z0-9-_]+/g, '_') || 'proyecto';
-      downloadText(content, `${safe}.${fmt}`);
-      setStatusMessage(`Secuencia exportada a ${safe}.${fmt}`);
+      await saveText(content, `${safe}.${fmt}`);
     } catch (err) {
       setStatusMessage(`Error exportando: ${(err as Error).message}`);
     }
@@ -81,14 +104,13 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
     <header className="tl-topbar">
       <div className="tl-brand">
         <img
-          src="/brand/isotipo-ia.svg"
+          src="./brand/isotipo-ia.svg"
           alt="Dialéktico"
           className="tl-brand-iso dk-pixel-icon"
           width={24}
           height={24}
         />
         <span className="tl-brand-title">TLALNESTUDIO</span>
-        <span className="tl-brand-sep">|</span>
         <input
           className="tl-project-name"
           aria-label="Nombre del proyecto"
@@ -97,6 +119,27 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
         />
       </div>
 
+      <nav className="tl-workspaces" aria-label="Espacios de trabajo">
+        {(
+          [
+            { id: 'editing', label: 'Edición' },
+            { id: 'color', label: 'Color' },
+            { id: 'audio', label: 'Audio' },
+            { id: 'subtitles', label: 'Subtítulos' },
+            { id: 'ai', label: 'IA Fondo' },
+          ] as { id: WorkspaceTab; label: string }[]
+        ).map((ws) => (
+          <button
+            key={ws.id}
+            type="button"
+            className={`tl-ws-btn ${workspace === ws.id ? 'active' : ''}`}
+            onClick={() => onSelectWorkspace(ws.id)}
+          >
+            {ws.label}
+          </button>
+        ))}
+      </nav>
+
       <div className="tl-topbar-actions">
         <button className="dk-btn-ghost" type="button" onClick={() => newProject()}>
           Nuevo
@@ -104,15 +147,15 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
         <button
           className="dk-btn-ghost"
           type="button"
-          title="Abrir .tlalne, OpenTimelineIO (.otio) o Premiere XML (.xml)"
-          onClick={() => fileInputRef.current?.click()}
+          title="Abrir .tlalne, Premiere Pro (.prproj / .xml) u OpenTimelineIO (.otio)"
+          onClick={() => void handleOpenClick()}
         >
           Abrir
         </button>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".tlalne,.json,.otio,.xml"
+          accept=".tlalne,.json,.otio,.xml,.prproj"
           hidden
           onChange={(e) => {
             void handleOpenFile(e.target.files?.[0]);
@@ -163,18 +206,12 @@ export function TopBar({ health, onOpenExport, onOpenShortcuts }: TopBarProps) {
           className="tl-gpu-badge"
           title={
             health
-              ? `FFmpeg: ${health.hardware.ffmpegVersion ?? 'N/A'}\nEncoders NVENC: ${health.hardware.nvencEncoders.join(', ') || 'ninguno'}`
-              : 'Worker local desconectado — modo preview en navegador'
+              ? `GPU: ${health.hardware.gpuName ?? 'N/A'}\nNVENC: ${health.hardware.nvencEncoders.join(', ') || 'ninguno'}`
+              : 'Worker local desconectado'
           }
         >
-          <span
-            className={`tl-dot ${health?.capabilities.nvenc ? 'tl-dot--nvenc' : health ? 'tl-dot--ok' : ''}`}
-          />
-          {health
-            ? health.capabilities.nvenc
-              ? `${health.hardware.gpuName ?? 'GPU'} · NVENC`
-              : 'Worker · x264'
-            : 'Offline'}
+          <span className={`tl-dot ${health?.capabilities.nvenc ? 'tl-dot--nvenc' : health ? 'tl-dot--ok' : ''}`} />
+          {health?.capabilities.nvenc ? 'RTX · NVENC' : health ? 'Worker' : 'Offline'}
         </div>
 
         <button className="dk-btn-primary" type="button" onClick={onOpenExport}>

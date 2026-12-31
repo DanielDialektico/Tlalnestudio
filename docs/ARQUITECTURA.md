@@ -8,40 +8,41 @@ Tlalnestudio es un editor de video no lineal (NLE) de escritorio diseñado como 
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Tlalnestudio Desktop App — Tauri 2 (Rust)                              │
+│  Tlalnestudio.exe — App Nativa de Escritorio (Electron 35)              │
+│  (Scaffold alternativo Tauri 2 preservado en apps/desktop/src-tauri)    │
 │  ┌───────────────────────────────────────────────────────────────────┐  │
 │  │  Frontend UI: React + TypeScript + Vite + Zustand (Códice Pixel)  │  │
-│  │  • MediaBin, ProgramMonitor, InspectorPanel, TimelinePanel,       │  │
-│  │    ExportModal, atajos estilo Premiere (J/K/L, V, C, S, Ctrl+K/L) │  │
-│  │  • Preview en tiempo real (compositor multi-capa + Web Audio)     │  │
-│  │  • Futuro Fase 2: compositor GPU WebGL2 (gl-transitions + LUTs)   │  │
+│  │  • Workspaces Premiere, SourceMonitor (In/Out), ProgramMonitor    │  │
+│  │    (zoom, scrubber, LUT/Pixel Art en vivo), MediaBin drag & drop, │  │
+│  │    InspectorPanel contextual, TimelinePanel multipista + G1       │  │
+│  │  • Paneles redimensionables y atajos personalizables (J/K/L, C/V) │  │
 │  └──────────────────────────────┬────────────────────────────────────┘  │
-│                                 │ HTTP local (127.0.0.1:8765) / IPC     │
+│                                 │ IPC nativo + HTTP local (127.0.0.1)   │
 │  ┌──────────────────────────────▼────────────────────────────────────┐  │
-│  │  Shell nativo Rust (apps/desktop/src-tauri)                       │  │
-│  │  • Ventana nativa WebView2 (#0F0912), empaquetado de escritorio   │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────┬───────────────────────────────────────┘
+│  │  Proceso principal Electron (apps/desktop/electron/main.cjs)      │  │
+│  │  • Ventana nativa (#0F0912), auto-arranque/cierre oculto del      │  │
+│  │    worker Python, diálogos nativos Windows sin copia HTTP         │  │
+│  └──────────────────────────────┬────────────────────────────────────┘  │
+└─────────────────────────────────┼───────────────────────────────────────┘
                                   │
 ┌─────────────────────────────────▼───────────────────────────────────────┐
 │  Worker Local Media & IA (services/media-ai-worker · Python + uv)       │
 │  • FastAPI + Uvicorn en http://127.0.0.1:8765                           │
 │  • ffprobe / FFmpeg (NVDEC/NVENC h264_nvenc / hevc_nvenc + libx264)     │
-│  • Importación con thumbnails PNG, picos de waveform JSON y HTTP Range  │
+│  • Importación instantánea por ruta local, thumbnails, waveforms, Range │
 │  • Exportación determinista filter_complex (FX, LUTs, audio EQ/LUFS,    │
-│    alphamerge y subtítulos .ass con h264_nvenc / libx264)               │
+│    overlays RGBA, alphamerge y subtítulos .ass con h264_nvenc/libx264)  │
 │  • LUTs 3D .cube Dialéktico (/api/luts) + subida personalizada          │
-│  • Interoperabilidad OTIO / Premiere FCP7 XML / EDL (/api/interop/*)    │
-│  • Renderizador PNG RGBA de plantillas Códice Pixel (overlays.py)       │
-│  • Contratos activos: Fase 4 (faster-whisper CUDA) y Fase 5 (RVM/BiRefNet)│
+│  • Interoperabilidad Premiere .prproj / FCP7 XML / OTIO / EDL           │
+│  • IA local activa: faster-whisper CUDA + RVM/BiRefNet ONNX DirectML    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Decisiones clave de arquitectura
-1. **Tauri 2 + React/TypeScript en lugar de Electron:** menor consumo de RAM y VRAM, crucial cuando se edita video y se ejecutan modelos locales de IA en 8 GB de VRAM.
-2. **Tauri 2 en lugar de fork de Kdenlive/Qt/C++:** implementar la interfaz pixel art exacta de Dialéktico (muescas de `4px/8px`, paleta Códice Pixel, tipografías `Rubik` / `Determination`, roles visuales de Griseam) es mucho más ágil, mantenible y personalizable en web/CSS + GPU.
-3. **Worker local en Python con `uv`:** aísla el entorno de medios e IA (`faster-whisper`, `onnxruntime`, `RobustVideoMatting`, `BiRefNet`, `DeepFilterNet`) sin acoplar el frontend ni obligar a recompilar Rust al actualizar modelos.
-4. **Formato de proyecto `.tlalne` inspirado en OpenTimelineIO:** estructura JSON limpia y determinista (`mediaAssets`, `tracks`, `clips`, `subtitleCues`, `markers`), con `linkedClipId` explícito para vincular/desvincular video y audio.
+1. **Empaquetado nativo con Electron 35 + `electron-builder` (con scaffold Tauri 2 preservado):** en Windows sin permisos de Administrador ni Visual Studio Build Tools (MSVC), Electron 35 permite compilar `Tlalnestudio.exe` en ~6 segundos con ~97 MB de RAM inicial, diálogos nativos de Windows (importación instantánea por ruta sin copiar archivos por HTTP) y auto-arranque transparente del worker Python. El scaffold de Tauri 2 permanece listo en `apps/desktop/src-tauri` para entornos con MSVC.
+2. **React/TypeScript + GPU en lugar de fork de Kdenlive/Qt/C++:** implementar la interfaz pixel art exacta de Dialéktico (muescas de `4px/8px`, paleta Códice Pixel, tipografías `Rubik` / `Determination`, roles visuales de Griseam) es mucho más ágil, mantenible y personalizable en web/CSS + Canvas/GPU.
+3. **Worker local en Python con `uv`:** aísla el entorno de medios e IA (`faster-whisper`, `onnxruntime-directml`, `RobustVideoMatting`, `BiRefNet`) sin acoplar el frontend ni obligar a recompilar binarios al actualizar modelos.
+4. **Formato de proyecto `.tlalne` inspirado en OpenTimelineIO + soporte `.prproj`:** estructura JSON limpia y determinista (`mediaAssets`, `tracks`, `clips`, `overlays`, `subtitleCues`, `markers`), con importador directo de `.prproj` (XML gzip de Adobe Premiere Pro) además de `.otio`, `.xml` y `.edl`.
 
 ---
 

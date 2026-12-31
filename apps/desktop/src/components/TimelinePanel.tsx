@@ -361,6 +361,7 @@ export function TimelinePanel() {
                             onPointerDown={(e) => startClipDrag(e, clip, 'trim-left')}
                           />
                           <span className="tl-clip-label">{clip.name}</span>
+                          {clip.matting?.enabled && <span className="tl-clip-ai-badge" title="Recorte IA sin pantalla verde">IA</span>}
                           {clip.linkedClipId && <span className="tl-clip-link-badge" title="Vinculado">⛓</span>}
                           {clip.kind === 'audio' && <WaveformSvg peaks={asset?.waveformPeaks} />}
                           <div

@@ -46,13 +46,11 @@ describe('Tlalnestudio editorStore', () => {
     const v = clips.find((c) => c.kind === 'video')!;
     const a = clips.find((c) => c.kind === 'audio')!;
 
-    // Linked move shifts both
     useEditorStore.getState().moveClip(v.id, 2.0);
     clips = useEditorStore.getState().project.clips;
     expect(clips.find((c) => c.id === v.id)!.startSec).toBe(2.0);
     expect(clips.find((c) => c.id === a.id)!.startSec).toBe(2.0);
 
-    // Unlink and shift only audio
     useEditorStore.getState().unlinkClip(a.id);
     useEditorStore.getState().moveClip(a.id, 4.5, 'a2');
     clips = useEditorStore.getState().project.clips;
@@ -88,25 +86,70 @@ describe('Tlalnestudio editorStore', () => {
       .project.clips.filter((c) => c.kind === 'video')
       .sort((x, y) => x.startSec - y.startSec);
 
-    // Ripple delete first segment (0..3s)
     useEditorStore.getState().rippleDeleteClip(videos[0].id);
     videos = useEditorStore.getState().project.clips.filter((c) => c.kind === 'video');
     expect(videos).toHaveLength(1);
     expect(videos[0].startSec).toBe(0);
 
-    // Undo restores both segments
     useEditorStore.getState().undo();
     videos = useEditorStore.getState().project.clips.filter((c) => c.kind === 'video');
     expect(videos).toHaveLength(2);
 
-    // Redo reapplies ripple delete
     useEditorStore.getState().redo();
     videos = useEditorStore.getState().project.clips.filter((c) => c.kind === 'video');
     expect(videos).toHaveLength(1);
 
-    // Trim end
     useEditorStore.getState().trimClipEnd(videos[0].id, 5.0);
     expect(useEditorStore.getState().project.clips.find((c) => c.id === videos[0].id)!.durationSec).toBe(5.0);
+  });
+
+  it('imports SRT text and updates subtitle cues and style', () => {
+    const srt = `1\n00:00:00,500 --> 00:00:02,000\nHola Dialéktico\n\n2\n00:00:02,500 --> 00:00:04,200\nSubtítulos automáticos`;
+    useEditorStore.getState().importSrtText(srt);
+    useEditorStore.getState().updateSubtitleStyle({ preset: 'dialektico-karaoke', highlightColor: '#E8B04B' });
+
+    const st = useEditorStore.getState().project;
+    expect(st.subtitleCues).toHaveLength(2);
+    expect(st.subtitleCues[0].text).toBe('Hola Dialéktico');
+    expect(st.subtitleCues[1].startSec).toBe(2.5);
+    expect(st.subtitleStyle.preset).toBe('dialektico-karaoke');
+    expect(st.subtitleStyle.highlightColor).toBe('#E8B04B');
+  });
+
+  it('cuts silences from a clip with undo support and updates matting state', () => {
+    const store = useEditorStore.getState();
+    store.importAsset(sampleVideo);
+    store.addClipToTrack(sampleVideo.id);
+    const v = useEditorStore.getState().project.clips.find((c) => c.kind === 'video')!;
+
+    useEditorStore.getState().cutSilencesFromClip(v.id, [
+      { startSec: 2.0, endSec: 4.0 },
+      { startSec: 7.0, endSec: 8.5 },
+    ]);
+
+    const videos = useEditorStore
+      .getState()
+      .project.clips.filter((c) => c.kind === 'video')
+      .sort((a, b) => a.startSec - b.startSec);
+    expect(videos).toHaveLength(3);
+    expect(videos[0].durationSec).toBe(2.0);
+    expect(videos[1].startSec).toBe(2.0);
+    expect(videos[1].sourceInSec).toBe(4.0);
+    expect(videos[2].sourceInSec).toBe(8.5);
+
+    // Update matting state
+    useEditorStore.getState().updateClipMatting(videos[0].id, {
+      enabled: true,
+      mode: 'fast_rvm',
+      matteId: 'm123',
+      alphaUrl: '/api/matting/matte/m123/alpha',
+    });
+    expect(useEditorStore.getState().project.clips.find((c) => c.id === videos[0].id)!.matting.enabled).toBe(true);
+
+    // Undo restores matting off, second undo restores un-cut clip
+    useEditorStore.getState().undo();
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().project.clips.filter((c) => c.kind === 'video')).toHaveLength(1);
   });
 
   it('serializes and reloads a .tlalne project cleanly', () => {

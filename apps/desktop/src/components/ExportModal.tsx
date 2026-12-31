@@ -19,6 +19,7 @@ export function ExportModal({ open, health, onClose }: ExportModalProps) {
   const [codec, setCodec] = useState<'auto' | 'h264_nvenc' | 'hevc_nvenc' | 'libx264'>('auto');
   const [crf, setCrf] = useState(20);
   const [outputName, setOutputName] = useState(project.name);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [job, setJob] = useState<ExportJobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +53,7 @@ export function ExportModal({ open, health, onClose }: ExportModalProps) {
         height: project.settings.height,
         fps: project.settings.fps,
         crf,
+        burnSubtitles,
       });
       setJob(created);
     } catch (err) {
@@ -116,6 +118,15 @@ export function ExportModal({ open, health, onClose }: ExportModalProps) {
           <span>Calidad</span>
           <input type="range" min={14} max={32} value={crf} onChange={(e) => setCrf(Number(e.target.value))} />
           <span className="tl-field-val">CQ {crf}</span>
+        </label>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={burnSubtitles}
+            onChange={(e) => setBurnSubtitles(e.target.checked)}
+          />
+          Quemar subtítulos en el video (.ass · {project.subtitleCues.length} bloque(s))
         </label>
 
         {error && <div className="tl-note-box" style={{ borderLeftColor: 'var(--senal)' }}>{error}</div>}

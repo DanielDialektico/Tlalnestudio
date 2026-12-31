@@ -29,7 +29,7 @@ Tlalnestudio es un editor de video no lineal (NLE) de escritorio diseñado como 
 │  • ffprobe / FFmpeg (NVDEC/NVENC h264_nvenc / hevc_nvenc + libx264)     │
 │  • Importación con thumbnails PNG, picos de waveform JSON y HTTP Range  │
 │  • Exportación determinista filter_complex (multi-pista V/A + volumen)  │
-│  • Contratos listos para Fase 4 (faster-whisper) y Fase 5 (RVM/BiRefNet)│
+│  • Contratos activos: Fase 4 (faster-whisper CUDA) y Fase 5 (RVM/BiRefNet)│
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 

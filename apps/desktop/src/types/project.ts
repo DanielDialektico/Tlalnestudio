@@ -3,6 +3,10 @@ export type ClipKind = 'video' | 'audio' | 'image';
 export type EditorTool = 'select' | 'blade';
 export type SafeGuideMode = 'none' | 'title' | 'stories' | 'feed';
 export type AspectPresetId = 'youtube-1080' | 'youtube-4k' | 'stories-916' | 'feed-45';
+export type SubtitlePreset = 'dialektico-classic' | 'dialektico-karaoke' | 'dialektico-pixel';
+export type SubtitleHighlightColor = '#3FE0D0' | '#E8B04B' | '#FF66CC' | '#5CCB5F';
+export type MattingMode = 'fast_rvm' | 'quality_birefnet';
+export type MattingBgMode = 'transparent' | 'blur' | 'color';
 
 export interface ClipTransform {
   x: number;
@@ -22,6 +26,33 @@ export interface ClipColor {
   exposure: number;
   contrast: number;
   saturation: number;
+}
+
+export interface ClipMatting {
+  enabled: boolean;
+  mode: MattingMode;
+  featherPx: number;
+  choke: number;
+  backgroundMode: MattingBgMode;
+  blurStrength: number;
+  backgroundColor: string;
+  matteId: string | null;
+  alphaUrl: string | null;
+  previewUrl: string | null;
+}
+
+export interface SubtitleWord {
+  word: string;
+  startSec: number;
+  endSec: number;
+  probability?: number;
+}
+
+export interface SubtitleStyle {
+  preset: SubtitlePreset;
+  fontSize: number;
+  position: 'bottom' | 'center' | 'top';
+  highlightColor: SubtitleHighlightColor;
 }
 
 export interface MediaAsset {
@@ -71,6 +102,7 @@ export interface TimelineClip {
   transform: ClipTransform;
   audio: ClipAudio;
   color: ClipColor;
+  matting: ClipMatting;
 }
 
 export interface SubtitleCue {
@@ -79,6 +111,7 @@ export interface SubtitleCue {
   startSec: number;
   endSec: number;
   text: string;
+  words?: SubtitleWord[];
 }
 
 export interface ProjectSettings {
@@ -97,6 +130,7 @@ export interface TlalneProject {
   tracks: Track[];
   clips: TimelineClip[];
   subtitleCues: SubtitleCue[];
+  subtitleStyle: SubtitleStyle;
 }
 
 export interface AspectPreset {
@@ -132,6 +166,26 @@ export const DEFAULT_COLOR: ClipColor = {
   exposure: 0,
   contrast: 1,
   saturation: 1,
+};
+
+export const DEFAULT_MATTING: ClipMatting = {
+  enabled: false,
+  mode: 'fast_rvm',
+  featherPx: 2,
+  choke: 0,
+  backgroundMode: 'transparent',
+  blurStrength: 18,
+  backgroundColor: '#0F0912',
+  matteId: null,
+  alphaUrl: null,
+  previewUrl: null,
+};
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
+  preset: 'dialektico-classic',
+  fontSize: 44,
+  position: 'bottom',
+  highlightColor: '#3FE0D0',
 };
 
 export function formatTimecode(seconds: number, fps = 30): string {

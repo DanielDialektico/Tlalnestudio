@@ -5,13 +5,21 @@ import mimetypes
 import shutil
 import uuid
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from . import __version__
+from .matting import (
+    get_available_matting_provider,
+    get_matte_file,
+    get_matting_job,
+    is_rvm_model_cached,
+    preview_matting_frame,
+    start_matting_job,
+)
 from .media import (
     MEDIA_DIR,
     THUMB_DIR,
@@ -20,13 +28,29 @@ from .media import (
     ingest_media_file,
     load_asset_meta,
 )
-from .models import ExportRequest, ImportPathRequest, MattingRequest, SubtitleRequest
+from .models import (
+    ExportRequest,
+    ImportPathRequest,
+    MattingPreviewFrameRequest,
+    MattingRequest,
+    SilenceDetectRequest,
+    SubtitleExportRequest,
+    SubtitleRequest,
+)
 from .renderer import get_job, start_export_job
+from .subtitles import (
+    detect_silences,
+    generate_ass,
+    generate_srt,
+    get_subtitle_job,
+    is_whisper_cuda_available,
+    start_subtitle_job,
+)
 
 app = FastAPI(
     title="Tlalnestudio Media & AI Worker",
     version=__version__,
-    description="Worker local para FFmpeg NVENC, thumbnails, waveforms, Whisper y eliminación de fondo.",
+    description="Worker local para FFmpeg NVENC, thumbnails, waveforms, Whisper (Fase 4) y eliminación de fondo ONNX (Fase 5).",
 )
 
 app.add_middleware(
@@ -51,7 +75,10 @@ def health() -> dict:
         "hardware": hw,
         "capabilities": {
             "subtitlesWhisper": _module_available("faster_whisper"),
+            "whisperCudaAvailable": is_whisper_cuda_available(),
             "mattingOnnx": _module_available("onnxruntime"),
+            "mattingProvider": get_available_matting_provider(),
+            "rvmModelCached": is_rvm_model_cached(),
             "nvenc": len(hw["nvencEncoders"]) > 0,
         },
     }
@@ -111,15 +138,7 @@ def _file_range_iterator(path: Path, start: int, end: int, chunk_size: int = 102
             yield data
 
 
-@app.get("/api/media/stream/{asset_id}")
-def stream_media(asset_id: str, request: Request):
-    meta = load_asset_meta(asset_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="Asset no encontrado")
-    path = Path(meta.sourcePath)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Archivo fuente no encontrado en disco")
-
+def _serve_video_with_range(path: Path, request: Request):
     file_size = path.stat().st_size
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     range_header = request.headers.get("range")
@@ -127,7 +146,6 @@ def stream_media(asset_id: str, request: Request):
     if not range_header:
         return FileResponse(path, media_type=content_type, headers={"Accept-Ranges": "bytes"})
 
-    # Parse Range: bytes=start-end
     try:
         unit, byte_range = range_header.strip().split("=", 1)
         if unit != "bytes":
@@ -152,6 +170,17 @@ def stream_media(asset_id: str, request: Request):
         media_type=content_type,
         headers=headers,
     )
+
+
+@app.get("/api/media/stream/{asset_id}")
+def stream_media(asset_id: str, request: Request):
+    meta = load_asset_meta(asset_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Asset no encontrado")
+    path = Path(meta.sourcePath)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Archivo fuente no encontrado en disco")
+    return _serve_video_with_range(path, request)
 
 
 @app.post("/api/export/render")
@@ -195,47 +224,142 @@ def download_export(job_id: str):
     return FileResponse(path, media_type="video/mp4", filename=path.name)
 
 
+# --- FASE 4: Subtítulos automáticos (faster-whisper) y detección de silencios ---
+
+def _serialize_subtitle_job(job) -> dict:
+    return {
+        "jobId": job.job_id,
+        "status": job.status,
+        "progress": job.progress,
+        "deviceUsed": job.device_used,
+        "computeType": job.compute_type,
+        "languageDetected": job.language_detected,
+        "modelSize": job.model_size,
+        "cues": job.cues,
+        "error": job.error,
+    }
+
+
 @app.post("/api/subtitles/transcribe")
-def transcribe_subtitles(req: SubtitleRequest):
+def transcribe_subtitles(req: SubtitleRequest, sync: bool = False):
     if not _module_available("faster_whisper"):
         return JSONResponse(
             status_code=501,
             content={
                 "status": "not_installed",
                 "phase": 4,
-                "message": "El motor local faster-whisper aún no está instalado (Fase 4).",
+                "message": "El motor local faster-whisper aún no está instalado.",
                 "installCommand": "uv sync --directory services/media-ai-worker --extra ai-subtitles",
-                "request": req.model_dump(),
             },
         )
-    return JSONResponse(
-        status_code=501,
-        content={
-            "status": "pending_implementation",
-            "phase": 4,
-            "message": "Dependencia detectada. El pipeline de transcripción con timestamps por palabra se activa en Fase 4.",
-        },
+    job = start_subtitle_job(req, sync=sync)
+    return _serialize_subtitle_job(job)
+
+
+@app.get("/api/subtitles/jobs/{job_id}")
+def subtitle_job_status(job_id: str):
+    job = get_subtitle_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo de subtítulos no encontrado")
+    return _serialize_subtitle_job(job)
+
+
+@app.post("/api/subtitles/detect-silences")
+def detect_silences_endpoint(req: SilenceDetectRequest):
+    try:
+        silences = detect_silences(req.assetId, req.noiseDb, req.minDurationSec)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"assetId": req.assetId, "silences": silences}
+
+
+@app.post("/api/subtitles/export")
+def export_subtitles_endpoint(req: SubtitleExportRequest):
+    if req.format == "ass":
+        content = generate_ass(req.cues, req.style, req.width, req.height)
+        media_type = "text/plain; charset=utf-8"
+        filename = "tlalnestudio.ass"
+    else:
+        content = generate_srt(req.cues)
+        media_type = "application/x-subrip; charset=utf-8"
+        filename = "tlalnestudio.srt"
+    return PlainTextResponse(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
+# --- FASE 5: Eliminación de fondo sin pantalla verde (RVM / BiRefNet ONNX) ---
+
+def _serialize_matting_job(job) -> dict:
+    return {
+        "jobId": job.job_id,
+        "status": job.status,
+        "progress": job.progress,
+        "providerUsed": job.provider_used,
+        "mode": job.mode,
+        "matteId": job.matte_id,
+        "alphaUrl": job.alpha_url,
+        "previewUrl": job.preview_url,
+        "framesProcessed": job.frames_processed,
+        "totalFrames": job.total_frames,
+        "fps": job.fps,
+        "error": job.error,
+    }
+
+
+@app.post("/api/matting/preview-frame")
+def preview_matting_frame_endpoint(req: MattingPreviewFrameRequest):
+    if not _module_available("onnxruntime"):
+        raise HTTPException(
+            status_code=501,
+            detail="onnxruntime-directml no está instalado. Ejecuta: uv sync --extra ai-matting",
+        )
+    try:
+        png_bytes, provider = preview_matting_frame(
+            asset_id=req.assetId,
+            time_sec=req.timeSec,
+            mode=req.mode,
+            feather_px=req.featherPx,
+            choke=req.choke,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return Response(content=png_bytes, media_type="image/png", headers={"X-Matting-Provider": provider})
+
+
 @app.post("/api/matting/remove-bg")
-def remove_background(req: MattingRequest):
+def remove_background(req: MattingRequest, sync: bool = False):
     if not _module_available("onnxruntime"):
         return JSONResponse(
             status_code=501,
             content={
                 "status": "not_installed",
                 "phase": 5,
-                "message": "El motor ONNX (RobustVideoMatting / BiRefNet) aún no está instalado (Fase 5).",
+                "message": "El motor ONNX (RobustVideoMatting / BiRefNet) aún no está instalado.",
                 "installCommand": "uv sync --directory services/media-ai-worker --extra ai-matting",
-                "request": req.model_dump(),
             },
         )
-    return JSONResponse(
-        status_code=501,
-        content={
-            "status": "pending_implementation",
-            "phase": 5,
-            "message": "Dependencia ONNX detectada. La caché de canal alfa se activa en Fase 5.",
-        },
-    )
+    job = start_matting_job(req, sync=sync)
+    return _serialize_matting_job(job)
+
+
+@app.get("/api/matting/jobs/{job_id}")
+def matting_job_status(job_id: str):
+    job = get_matting_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo de recorte IA no encontrado")
+    return _serialize_matting_job(job)
+
+
+@app.get("/api/matting/matte/{matte_id}/{kind}")
+def stream_matte_file(matte_id: str, kind: Literal["alpha", "preview"], request: Request):
+    path = get_matte_file(matte_id, kind)
+    if not path:
+        raise HTTPException(status_code=404, detail="Máscara alfa o preview no encontrado")
+    return _serve_video_with_range(path, request)

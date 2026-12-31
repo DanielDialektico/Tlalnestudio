@@ -1,7 +1,7 @@
 [project]
 name = "tlalne-worker"
-version = "0.1.0"
-description = "Worker local de medios e IA para Tlalnestudio (FFmpeg NVENC, thumbnails, waveforms, Whisper y matting)."
+version = "0.2.0"
+description = "Worker local de medios e IA para Tlalnestudio (FFmpeg NVENC, thumbnails, waveforms, Whisper y matting sin pantalla verde)."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -16,13 +16,29 @@ dev = [
     "httpx>=0.27.0",
 ]
 ai-subtitles = [
-    "faster-whisper>=1.1.0",
+    "faster-whisper>=1.2.0",
+    "huggingface-hub>=0.25.0",
 ]
 ai-matting = [
     "onnxruntime-directml>=1.20.0",
     "opencv-python-headless>=4.10.0",
     "numpy>=2.0.0",
+    "huggingface-hub>=0.25.0",
 ]
+ai-cuda = [
+    "nvidia-cublas-cu12>=12.8.0",
+    "nvidia-cudnn-cu12>=9.0.0",
+]
+ai = [
+    "faster-whisper>=1.2.0",
+    "onnxruntime-directml>=1.20.0",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=2.0.0",
+    "huggingface-hub>=0.25.0",
+]
+
+[tool.uv]
+exclude-dependencies = ["onnxruntime"]
 
 [build-system]
 requires = ["hatchling"]

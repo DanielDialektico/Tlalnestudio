@@ -2,15 +2,19 @@ import { create } from 'zustand';
 import {
   DEFAULT_AUDIO,
   DEFAULT_COLOR,
+  DEFAULT_MATTING,
+  DEFAULT_SUBTITLE_STYLE,
   DEFAULT_TRANSFORM,
   type ClipAudio,
   type ClipColor,
+  type ClipMatting,
   type ClipTransform,
   type EditorTool,
   type MediaAsset,
   type ProjectSettings,
   type SafeGuideMode,
   type SubtitleCue,
+  type SubtitleStyle,
   type TimelineClip,
   type TlalneProject,
   type Track,
@@ -26,6 +30,37 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${idCounter}`;
 }
 
+function parseSrtTime(ts: string): number {
+  const parts = ts.trim().replace(',', '.').split(':');
+  if (parts.length !== 3) return 0;
+  const [hh, mm, ss] = parts.map(Number);
+  if (![hh, mm, ss].every(Number.isFinite)) return 0;
+  return Math.round((hh * 3600 + mm * 60 + ss) * 1000) / 1000;
+}
+
+export function parseSrtClient(content: string, trackId = 's1'): SubtitleCue[] {
+  const blocks = content.trim().split(/\r?\n\s*\r?\n/);
+  const cues: SubtitleCue[] = [];
+  for (const block of blocks) {
+    const rows = block.split(/\r?\n/).map((r) => r.trim()).filter(Boolean);
+    if (rows.length < 2) continue;
+    const tIdx = rows.findIndex((r) => r.includes('-->'));
+    if (tIdx < 0) continue;
+    const [startStr, endStr] = rows[tIdx].split('-->').map((s) => s.trim());
+    const text = rows.slice(tIdx + 1).join(' ').trim();
+    if (!text) continue;
+    cues.push({
+      id: makeId('sub_srt'),
+      trackId,
+      startSec: parseSrtTime(startStr),
+      endSec: parseSrtTime(endStr),
+      text,
+      words: [],
+    });
+  }
+  return cues;
+}
+
 export function createInitialTracks(): Track[] {
   return [
     { id: 'v2', name: 'V2', kind: 'video', order: 2, muted: false, solo: false, locked: false, visible: true },
@@ -38,7 +73,7 @@ export function createInitialTracks(): Track[] {
 
 export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject {
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     id: makeId('proj'),
     name,
     settings: { width: 1920, height: 1080, fps: 30, sampleRate: 48000 },
@@ -46,6 +81,7 @@ export function createEmptyProject(name = 'Proyecto sin título'): TlalneProject
     tracks: createInitialTracks(),
     clips: [],
     subtitleCues: [],
+    subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
   };
 }
 
@@ -53,6 +89,7 @@ function cloneProject(project: TlalneProject): TlalneProject {
   return {
     ...project,
     settings: { ...project.settings },
+    subtitleStyle: { ...(project.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE) },
     assets: project.assets.map((a) => ({ ...a })),
     tracks: project.tracks.map((t) => ({ ...t })),
     clips: project.clips.map((c) => ({
@@ -60,8 +97,12 @@ function cloneProject(project: TlalneProject): TlalneProject {
       transform: { ...c.transform },
       audio: { ...c.audio },
       color: { ...c.color },
+      matting: { ...(c.matting ?? DEFAULT_MATTING) },
     })),
-    subtitleCues: project.subtitleCues.map((s) => ({ ...s })),
+    subtitleCues: project.subtitleCues.map((s) => ({
+      ...s,
+      words: s.words ? s.words.map((w) => ({ ...w })) : [],
+    })),
   };
 }
 
@@ -120,14 +161,19 @@ interface EditorState {
   unlinkClip: (clipId: string) => void;
   deleteClip: (clipId: string) => void;
   rippleDeleteClip: (clipId: string) => void;
+  cutSilencesFromClip: (clipId: string, silences: { startSec: number; endSec: number }[]) => void;
 
   // Clip properties
   updateClipTransform: (clipId: string, patch: Partial<ClipTransform>) => void;
   updateClipAudio: (clipId: string, patch: Partial<ClipAudio>) => void;
   updateClipColor: (clipId: string, patch: Partial<ClipColor>) => void;
+  updateClipMatting: (clipId: string, patch: Partial<ClipMatting>) => void;
   updateClipSpeed: (clipId: string, speed: number) => void;
 
   // Subtitles
+  setSubtitleCues: (cues: SubtitleCue[]) => void;
+  importSrtText: (srtText: string) => void;
+  updateSubtitleStyle: (patch: Partial<SubtitleStyle>) => void;
   addSubtitleCue: (cue: Omit<SubtitleCue, 'id'>) => void;
   updateSubtitleCue: (cueId: string, patch: Partial<Omit<SubtitleCue, 'id'>>) => void;
   deleteSubtitleCue: (cueId: string) => void;
@@ -185,16 +231,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       statusMessage: 'Nuevo proyecto creado',
     }),
 
-  loadProject: (project) =>
+  loadProject: (project) => {
+    const hydrated: TlalneProject = {
+      ...project,
+      subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, ...(project.subtitleStyle ?? {}) },
+      clips: project.clips.map((c) => ({
+        ...c,
+        matting: { ...DEFAULT_MATTING, ...(c.matting ?? {}) },
+      })),
+    };
     set({
-      project: cloneProject(project),
+      project: cloneProject(hydrated),
       past: [],
       future: [],
       selectedClipId: null,
       playheadSec: 0,
       isPlaying: false,
       statusMessage: `Proyecto cargado: ${project.name}`,
-    }),
+    });
+  },
 
   serializeProject: () => {
     const clean = cloneProject(get().project);
@@ -330,6 +385,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           transform: { ...DEFAULT_TRANSFORM },
           audio: { ...DEFAULT_AUDIO },
           color: { ...DEFAULT_COLOR },
+          matting: { ...DEFAULT_MATTING },
         });
         selectedId = vClipId;
 
@@ -349,6 +405,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             transform: { ...DEFAULT_TRANSFORM },
             audio: { ...DEFAULT_AUDIO },
             color: { ...DEFAULT_COLOR },
+            matting: { ...DEFAULT_MATTING },
           });
         }
       } else if (asset.kind === 'audio' && defaultAudioTrack) {
@@ -369,6 +426,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           transform: { ...DEFAULT_TRANSFORM },
           audio: { ...DEFAULT_AUDIO },
           color: { ...DEFAULT_COLOR },
+          matting: { ...DEFAULT_MATTING },
         });
         selectedId = aClipId;
       }
@@ -392,7 +450,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const track = state.project.tracks.find((t) => t.id === (newTrackId ?? target.trackId));
       if (!track || track.locked) return state;
 
-      // Enforce compatible track kind
       const isTrackCompatible =
         (target.kind === 'audio' && track.kind === 'audio') ||
         (target.kind !== 'audio' && track.kind === 'video');
@@ -471,7 +528,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       const candidates = targetClipId
         ? state.project.clips.filter((c) => c.id === targetClipId)
-        : state.project.clips.filter((c) => cutTime > c.startSec + MIN_CLIP_SEC && cutTime < c.startSec + c.durationSec - MIN_CLIP_SEC);
+        : state.project.clips.filter(
+            (c) => cutTime > c.startSec + MIN_CLIP_SEC && cutTime < c.startSec + c.durationSec - MIN_CLIP_SEC
+          );
 
       for (const c of candidates) {
         if (cutTime <= c.startSec + MIN_CLIP_SEC || cutTime >= c.startSec + c.durationSec - MIN_CLIP_SEC) continue;
@@ -504,11 +563,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const rightId = pairNewIds.get(c.id)!;
         const rightLinked = c.linkedClipId && pairNewIds.has(c.linkedClipId) ? pairNewIds.get(c.linkedClipId)! : null;
 
-        nextClips.push({
-          ...c,
-          durationSec: leftDur,
-          sourceOutSec: midSource,
-        });
+        nextClips.push({ ...c, durationSec: leftDur, sourceOutSec: midSource });
         nextClips.push({
           ...c,
           id: rightId,
@@ -520,6 +575,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           transform: { ...c.transform },
           audio: { ...c.audio },
           color: { ...c.color },
+          matting: { ...c.matting },
         });
       }
 
@@ -594,6 +650,95 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
+  cutSilencesFromClip: (clipId, silences) =>
+    set((state) => {
+      const target = state.project.clips.find((c) => c.id === clipId);
+      if (!target || silences.length === 0) return state;
+
+      // Compute kept source intervals inside [sourceInSec, sourceOutSec]
+      const sorted = [...silences]
+        .filter((s) => s.endSec > target.sourceInSec && s.startSec < target.sourceOutSec)
+        .sort((a, b) => a.startSec - b.startSec);
+
+      const keep: { inSec: number; outSec: number }[] = [];
+      let cursor = target.sourceInSec;
+      for (const s of sorted) {
+        const sStart = Math.max(cursor, s.startSec);
+        const sEnd = Math.min(target.sourceOutSec, s.endSec);
+        if (sStart - cursor >= MIN_CLIP_SEC) {
+          keep.push({ inSec: roundSec(cursor), outSec: roundSec(sStart) });
+        }
+        cursor = Math.max(cursor, sEnd);
+      }
+      if (target.sourceOutSec - cursor >= MIN_CLIP_SEC) {
+        keep.push({ inSec: roundSec(cursor), outSec: roundSec(target.sourceOutSec) });
+      }
+      if (keep.length === 0) return state;
+
+      const partner = target.linkedClipId ? state.project.clips.find((c) => c.id === target.linkedClipId) : null;
+      const toRemove = new Set<string>([target.id]);
+      if (partner) toRemove.add(partner.id);
+
+      const replacements: TimelineClip[] = [];
+      let timelineCursor = target.startSec;
+      for (const seg of keep) {
+        const dur = roundSec((seg.outSec - seg.inSec) / target.speed);
+        const vId = makeId('clip_keep');
+        const aId = partner ? makeId('clip_keep_a') : null;
+        replacements.push({
+          ...target,
+          id: vId,
+          startSec: timelineCursor,
+          durationSec: dur,
+          sourceInSec: seg.inSec,
+          sourceOutSec: seg.outSec,
+          linkedClipId: aId,
+          transform: { ...target.transform },
+          audio: { ...target.audio },
+          color: { ...target.color },
+          matting: { ...target.matting },
+        });
+        if (partner && aId) {
+          replacements.push({
+            ...partner,
+            id: aId,
+            startSec: timelineCursor,
+            durationSec: dur,
+            sourceInSec: seg.inSec,
+            sourceOutSec: seg.outSec,
+            linkedClipId: vId,
+            transform: { ...partner.transform },
+            audio: { ...partner.audio },
+            color: { ...partner.color },
+            matting: { ...partner.matting },
+          });
+        }
+        timelineCursor = roundSec(timelineCursor + dur);
+      }
+
+      const removedTotal = roundSec(target.durationSec - (timelineCursor - target.startSec));
+      const origEnd = target.startSec + target.durationSec;
+      const affectedTracks = new Set<string>([target.trackId]);
+      if (partner) affectedTracks.add(partner.trackId);
+
+      const nextClips = [
+        ...state.project.clips
+          .filter((c) => !toRemove.has(c.id))
+          .map((c) =>
+            affectedTracks.has(c.trackId) && c.startSec >= origEnd - 0.001
+              ? { ...c, startSec: roundSec(Math.max(0, c.startSec - removedTotal)) }
+              : c
+          ),
+        ...replacements,
+      ];
+
+      return {
+        ...pushHistory(state, { ...state.project, clips: nextClips }),
+        selectedClipId: replacements[0]?.id ?? null,
+        statusMessage: `Silencios recortados: ${keep.length} segmento(s) conservado(s), -${removedTotal.toFixed(2)}s`,
+      };
+    }),
+
   updateClipTransform: (clipId, patch) =>
     set((state) => ({
       ...pushHistory(state, {
@@ -620,6 +765,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
     })),
 
+  updateClipMatting: (clipId, patch) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        clips: state.project.clips.map((c) =>
+          c.id === clipId ? { ...c, matting: { ...(c.matting ?? DEFAULT_MATTING), ...patch } } : c
+        ),
+      }),
+    })),
+
   updateClipSpeed: (clipId, speed) =>
     set((state) => {
       const safeSpeed = Math.min(8, Math.max(0.25, speed));
@@ -638,6 +793,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }),
       });
     }),
+
+  setSubtitleCues: (cues) =>
+    set((state) => ({
+      ...pushHistory(state, { ...state.project, subtitleCues: cues }),
+      statusMessage: `${cues.length} subtítulo(s) actualizado(s)`,
+    })),
+
+  importSrtText: (srtText) =>
+    set((state) => {
+      const parsed = parseSrtClient(srtText, 's1');
+      if (parsed.length === 0) return { ...state, statusMessage: 'El archivo SRT no contiene bloques válidos' };
+      return {
+        ...pushHistory(state, { ...state.project, subtitleCues: parsed }),
+        statusMessage: `Importados ${parsed.length} subtítulos desde SRT`,
+      };
+    }),
+
+  updateSubtitleStyle: (patch) =>
+    set((state) => ({
+      ...pushHistory(state, {
+        ...state.project,
+        subtitleStyle: { ...(state.project.subtitleStyle ?? DEFAULT_SUBTITLE_STYLE), ...patch },
+      }),
+    })),
 
   addSubtitleCue: (cue) =>
     set((state) => ({

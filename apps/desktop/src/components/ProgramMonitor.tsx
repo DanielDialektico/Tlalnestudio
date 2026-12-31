@@ -46,6 +46,115 @@ function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
   );
 }
 
+/**
+ * Compositor en tiempo real para clips con eliminación de fondo sin pantalla verde.
+ * Sincroniza el video fuente + la máscara alfa en escala de grises en un <canvas> 2D
+ * aplicando transparencia real (o desenfoque / color sólido) sobre la pista inferior.
+ */
+function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbackRate }: {
+  clip: TimelineClip;
+  src: string;
+  alphaSrc: string;
+  playheadSec: number;
+  isPlaying: boolean;
+  playbackRate: number;
+}) {
+  const rgbRef = useRef<HTMLVideoElement | null>(null);
+  const alphaRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const localTime = clip.sourceInSec + (playheadSec - clip.startSec) * clip.speed;
+
+  useEffect(() => {
+    for (const el of [rgbRef.current, alphaRef.current]) {
+      if (!el) continue;
+      if (Math.abs(el.currentTime - localTime) > 0.14) {
+        try {
+          el.currentTime = Math.max(0, localTime);
+        } catch {
+          // Ignore seek before ready
+        }
+      }
+      el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
+      if (isPlaying && playbackRate > 0) {
+        void el.play().catch(() => undefined);
+      } else {
+        el.pause();
+      }
+    }
+  }, [localTime, isPlaying, playbackRate, clip.speed]);
+
+  useEffect(() => {
+    const rgb = rgbRef.current;
+    const alpha = alphaRef.current;
+    const canvas = canvasRef.current;
+    if (!rgb || !alpha || !canvas) return;
+    if (rgb.readyState < 2 || alpha.readyState < 2) return;
+
+    const vw = rgb.videoWidth || 640;
+    const vh = rgb.videoHeight || 360;
+    if (canvas.width !== vw || canvas.height !== vh) {
+      canvas.width = vw;
+      canvas.height = vh;
+    }
+
+    if (!offCanvasRef.current) {
+      offCanvasRef.current = document.createElement('canvas');
+    }
+    const off = offCanvasRef.current;
+    if (off.width !== vw || off.height !== vh) {
+      off.width = vw;
+      off.height = vh;
+    }
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const octx = off.getContext('2d', { willReadFrequently: true });
+    if (!ctx || !octx) return;
+
+    ctx.clearRect(0, 0, vw, vh);
+    if (clip.matting.backgroundMode === 'blur') {
+      ctx.save();
+      ctx.filter = `blur(${Math.max(2, clip.matting.blurStrength)}px)`;
+      ctx.drawImage(rgb, 0, 0, vw, vh);
+      ctx.restore();
+    } else if (clip.matting.backgroundMode === 'color') {
+      ctx.fillStyle = clip.matting.backgroundColor || '#0F0912';
+      ctx.fillRect(0, 0, vw, vh);
+    }
+
+    octx.clearRect(0, 0, vw, vh);
+    octx.drawImage(rgb, 0, 0, vw, vh);
+    const fgImg = octx.getImageData(0, 0, vw, vh);
+
+    octx.clearRect(0, 0, vw, vh);
+    octx.drawImage(alpha, 0, 0, vw, vh);
+    const alImg = octx.getImageData(0, 0, vw, vh);
+
+    const fg = fgImg.data;
+    const al = alImg.data;
+    for (let i = 0; i < fg.length; i += 4) {
+      fg[i + 3] = al[i]; // Canal rojo en escala de grises == alfa
+    }
+    octx.putImageData(fgImg, 0, 0);
+    ctx.drawImage(off, 0, 0, vw, vh);
+  }, [playheadSec, isPlaying, clip.matting.backgroundMode, clip.matting.blurStrength, clip.matting.backgroundColor]);
+
+  const filter = `brightness(${1 + clip.color.exposure}) contrast(${clip.color.contrast}) saturate(${clip.color.saturation})`;
+  const transform = `translate(${clip.transform.x}px, ${clip.transform.y}px) scale(${clip.transform.scale}) rotate(${clip.transform.rotation}deg)`;
+
+  return (
+    <>
+      <video ref={rgbRef} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
+      <video ref={alphaRef} src={alphaSrc} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
+      <canvas
+        ref={canvasRef}
+        className="tl-monitor-layer"
+        style={{ opacity: clip.transform.opacity, filter, transform }}
+      />
+    </>
+  );
+}
+
 function AudioLayer({ clip, src, playheadSec, isPlaying, playbackRate, muted }: {
   clip: TimelineClip;
   src: string;
@@ -93,7 +202,6 @@ export function ProgramMonitor() {
 
   const duration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues), [project.clips, project.subtitleCues]);
 
-  // Playback loop via rAF
   useEffect(() => {
     if (!isPlaying) return;
     let last = performance.now();
@@ -141,6 +249,7 @@ export function ProgramMonitor() {
   });
 
   const activeSubtitle = project.subtitleCues.find((s) => playheadSec >= s.startSec && playheadSec <= s.endSec);
+  const subStyle = project.subtitleStyle;
   const aspectRatio = `${project.settings.width} / ${project.settings.height}`;
 
   const frameStyle = {
@@ -148,6 +257,13 @@ export function ProgramMonitor() {
     height: project.settings.height > project.settings.width ? '100%' : 'auto',
     width: project.settings.height > project.settings.width ? 'auto' : '100%',
   };
+
+  const subtitlePosStyle =
+    subStyle.position === 'top'
+      ? { top: '8%', bottom: 'auto' }
+      : subStyle.position === 'center'
+      ? { top: '44%', bottom: 'auto' }
+      : { bottom: '9%', top: 'auto' };
 
   const stepFrame = (dir: number) => {
     const step = 1 / (project.settings.fps || 30);
@@ -195,6 +311,20 @@ export function ProgramMonitor() {
                 />
               );
             }
+            const alphaSrc = clip.matting?.enabled ? resolveWorkerUrl(clip.matting.alphaUrl) : null;
+            if (alphaSrc) {
+              return (
+                <MattedVideoLayer
+                  key={clip.id}
+                  clip={clip}
+                  src={src}
+                  alphaSrc={alphaSrc}
+                  playheadSec={playheadSec}
+                  isPlaying={isPlaying}
+                  playbackRate={playbackRate}
+                />
+              );
+            }
             return (
               <VideoLayer
                 key={clip.id}
@@ -226,8 +356,33 @@ export function ProgramMonitor() {
           )}
 
           {activeSubtitle && (
-            <div className="tl-subtitle-overlay">
-              <span>{activeSubtitle.text}</span>
+            <div
+              className={`tl-subtitle-overlay tl-subtitle-overlay--${subStyle.preset}`}
+              style={{
+                ...subtitlePosStyle,
+                fontSize: `${Math.max(12, Math.round(subStyle.fontSize * 0.48))}px`,
+              }}
+            >
+              <span>
+                {subStyle.preset === 'dialektico-karaoke' && activeSubtitle.words && activeSubtitle.words.length > 0
+                  ? activeSubtitle.words.map((w, idx) => {
+                      const active = playheadSec >= w.startSec && playheadSec <= w.endSec + 0.05;
+                      const spoken = playheadSec > w.endSec + 0.05;
+                      return (
+                        <strong
+                          key={`${activeSubtitle.id}_w_${idx}`}
+                          style={{
+                            color: active || spoken ? subStyle.highlightColor : '#FFFFFF',
+                            marginRight: '0.28em',
+                            transition: 'color 80ms linear',
+                          }}
+                        >
+                          {w.word}
+                        </strong>
+                      );
+                    })
+                  : activeSubtitle.text}
+              </span>
             </div>
           )}
 
@@ -247,7 +402,6 @@ export function ProgramMonitor() {
             </div>
           )}
 
-          {/* Hidden audio players for active independent audio clips */}
           {activeAudioClips.map((clip) => {
             const asset = assetMap.get(clip.assetId);
             const track = trackMap.get(clip.trackId);

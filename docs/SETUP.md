@@ -43,14 +43,14 @@ pnpm --dir apps/desktop build
 uv run --directory services/media-ai-worker pytest
 ```
 
-## Módulos de IA opcionales (Fases 4 y 5)
+## Módulos de IA locales (Fases 4 y 5)
 
-El worker expone grupos opcionales para no bloquear el arranque del editor base:
+El worker incluye los extras `ai-subtitles` (`faster-whisper`) y `ai-matting` (`onnxruntime-directml`, `opencv-python-headless`, `numpy`) con `exclude-dependencies = ["onnxruntime"]` en `pyproject.toml` para evitar que el paquete CPU de `onnxruntime` sobrescriba a `onnxruntime-directml`:
 
 ```powershell
-# Fase 4: Subtítulos locales con faster-whisper
-uv sync --directory services/media-ai-worker --extra ai-subtitles
-
-# Fase 5: Eliminación de fondo sin pantalla verde (ONNX DirectML/CUDA)
-uv sync --directory services/media-ai-worker --extra ai-matting
+# Sincronizar entorno completo (dev + subtítulos Whisper + recorte IA DirectML)
+uv sync --directory services/media-ai-worker --extra dev --extra ai-subtitles --extra ai-matting
 ```
+
+- **Subtítulos (Fase 4):** `faster-whisper` usa **`cuda` + `float16`** en RTX 5060 (evita el error `CUBLAS_STATUS_NOT_SUPPORTED` de `int8` en Blackwell `sm_120`) y cae automáticamente a `cpu / int8` si no hay CUDA disponible.
+- **Eliminación de fondo (Fase 5):** `onnxruntime-directml` usa **`DmlExecutionProvider`** (DirectX 12) sin requerir CUDA Toolkit. El modelo `rvm_mobilenetv3_fp32.onnx` (~14.5 MB) se descarga automáticamente la primera vez a `services/media-ai-worker/models/` (ignorado por Git). `BiRefNet Lite` se descarga bajo demanda desde Hugging Face solo al elegir el modo `quality_birefnet`.

@@ -641,6 +641,53 @@
   z-index: 2;
 }
 
+.tl-clip-ai-badge {
+  margin-left: auto;
+  margin-right: 3px;
+  margin-top: 2px;
+  padding: 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  background: var(--rosa);
+  color: var(--noche);
+  z-index: 2;
+}
+
+.tl-subtitle-overlay--dialektico-pixel span {
+  font-family: var(--font-pixel);
+  background: rgba(15, 9, 18, 0.9);
+  border-left: 3px solid var(--cian);
+}
+
+.tl-subtitle-overlay--dialektico-karaoke span {
+  background: rgba(15, 9, 18, 0.72);
+  border-left: 3px solid var(--rosa);
+}
+
+.tl-matte-preview-wrap {
+  margin-top: 10px;
+}
+
+.tl-matte-checker {
+  background-color: #201a26;
+  background-image:
+    linear-gradient(45deg, #352b3f 25%, transparent 25%),
+    linear-gradient(-45deg, #352b3f 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #352b3f 75%),
+    linear-gradient(-45deg, transparent 75%, #352b3f 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  border: 1px solid var(--rosa);
+  padding: 4px;
+}
+
+.tl-matte-checker img {
+  width: 100%;
+  display: block;
+  max-height: 180px;
+  object-fit: contain;
+}
+
 .tl-clip-waveform {
   position: absolute;
   inset: 14px 0 2px 0;

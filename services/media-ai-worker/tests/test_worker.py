@@ -36,7 +36,7 @@ def _make_synthetic_clip(target: Path) -> None:
     assert res.returncode == 0, f"Error generando video sintético: {res.stderr}"
 
 
-def test_health_reports_ffmpeg_and_capabilities():
+def test_health_reports_ffmpeg_and_ai_capabilities():
     client = TestClient(app)
     res = client.get("/health")
     assert res.status_code == 200
@@ -44,6 +44,9 @@ def test_health_reports_ffmpeg_and_capabilities():
     assert data["status"] == "ok"
     assert data["hardware"]["ffmpegPath"] is not None
     assert data["hardware"]["ffprobePath"] is not None
+    assert data["capabilities"]["subtitlesWhisper"] is True
+    assert data["capabilities"]["mattingOnnx"] is True
+    assert data["capabilities"]["mattingProvider"] in ("DmlExecutionProvider", "CPUExecutionProvider")
 
 
 def test_import_stream_and_export_with_unlinked_audio(tmp_path: Path):
@@ -63,7 +66,6 @@ def test_import_stream_and_export_with_unlinked_audio(tmp_path: Path):
     assert asset["thumbnailUrl"] is not None
     assert asset["waveformUrl"] is not None
 
-    # Thumbnail & Waveform served cleanly
     thumb = client.get(asset["thumbnailUrl"])
     assert thumb.status_code == 200
     assert thumb.headers["content-type"] == "image/png"
@@ -72,14 +74,12 @@ def test_import_stream_and_export_with_unlinked_audio(tmp_path: Path):
     assert wave.status_code == 200
     assert len(wave.json()["peaks"]) > 10
 
-    # HTTP Range streaming
     stream = client.get(asset["streamUrl"], headers={"Range": "bytes=0-1023"})
     assert stream.status_code == 206
     assert len(stream.content) == 1024
 
-    # Export with cut video and shifted/unlinked audio
     project = {
-        "schemaVersion": "1.0.0",
+        "schemaVersion": "1.1.0",
         "id": "proj-test",
         "name": "prueba_nvenc",
         "settings": {"width": 640, "height": 360, "fps": 30, "sampleRate": 48000},
@@ -132,7 +132,6 @@ def test_import_stream_and_export_with_unlinked_audio(tmp_path: Path):
     assert exp.status_code == 200, exp.text
     job = exp.json()
     assert job["status"] == "completed", job.get("error")
-    assert job["outputPath"] is not None
     out_path = Path(job["outputPath"])
     assert out_path.exists()
 
@@ -142,14 +141,3 @@ def test_import_stream_and_export_with_unlinked_audio(tmp_path: Path):
     assert "audio" in stream_types
     assert float(out_info["format"]["duration"]) >= 1.3
     out_path.unlink(missing_ok=True)
-
-
-def test_ai_endpoints_return_clean_phase_contract():
-    client = TestClient(app)
-    s = client.post("/api/subtitles/transcribe", json={"assetId": "abc"})
-    assert s.status_code == 501
-    assert s.json()["phase"] == 4
-
-    m = client.post("/api/matting/remove-bg", json={"assetId": "abc"})
-    assert m.status_code == 501
-    assert m.json()["phase"] == 5

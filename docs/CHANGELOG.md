@@ -2,6 +2,44 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [0.2.0-dev] · 2026-12-31
+
+### Fase 4 — Subtítulos automáticos (`faster-whisper`) y corte de silencios
+- Configurado `services/media-ai-worker/pyproject.toml` (`v0.2.0`) con extras `ai-subtitles`, `ai-matting`, `ai` y **`[tool.uv] exclude-dependencies = ["onnxruntime"]`** para proteger `onnxruntime-directml`.
+- Implementado `services/media-ai-worker/src/tlalne_worker/subtitles.py`:
+  - Carga segura de `WhisperModel` con protección para **RTX 5060 (Blackwell `sm_120`)**: usa `device="cuda", compute_type="float16"` y fallback automático a `cpu/int8`.
+  - Lectura directa de WAV `16 kHz mono` a `numpy.float32` vía stdlib `wave`, resolviendo incompatibilidad de `faster-whisper 1.2.1` con **PyAV 19+** (`open() got an unexpected keyword argument 'metadata_errors'`).
+  - Agrupación inteligente de palabras (`maxWordsPerCue` y pausas `> 0.65 s`) conservando `words` con timestamps por palabra y probabilidad.
+  - Detección de silencios con FFmpeg `silencedetect` (`/api/subtitles/detect-silences`).
+  - Exportación `.srt` y `.ass` (`/api/subtitles/export`) con 3 presets Dialéktico: `dialektico-classic`, `dialektico-karaoke` (tags `\kf` con `#3FE0D0`/`#E8B04B`/`#FF66CC`/`#5CCB5F`) y `dialektico-pixel`.
+  - Parser `.srt` tanto en backend como en frontend (`parseSrtClient`).
+- Integrado quemado real de subtítulos `.ass` en `renderer.py` (con escapado de rutas Windows `C\:/...`) y casilla **«Quemar subtítulos en el video (.ass)»** en `ExportModal.tsx`.
+- Actualizado `InspectorPanel.tsx` (pestaña **Subtítulos**) con selector de modelo/idioma, barra de progreso en vivo, estilo Dialéktico, exportar/importar `.srt/.ass`, corte automático de silencios con Undo/Redo y lista editable sincronizada con el cabezal.
+- Actualizado `ProgramMonitor.tsx` para previsualizar subtítulos con los 3 presets Dialéktico y resaltado karaoke palabra por palabra en tiempo real.
+
+### Fase 5 — Eliminación de fondo sin pantalla verde (`ONNX DirectML`)
+- Implementado `services/media-ai-worker/src/tlalne_worker/matting.py`:
+  - Descarga y caché local en `services/media-ai-worker/models/` (excluido de Git) de **`rvm_mobilenetv3_fp32.onnx`** (modo rápido recurrente sin parpadeo temporal) y soporte bajo demanda para **`onnx-community/BiRefNet_lite-ONNX`** (modo alta precisión).
+  - Sesión ONNX ejecutándose con **`DmlExecutionProvider`** (DirectX 12 en RTX 5060) y fallback a `CPUExecutionProvider`.
+  - Refinamiento de bordes estilo Premiere (`choke` erosión/dilatación + `featherPx` blur gaussiano).
+  - Endpoint `POST /api/matting/preview-frame` que devuelve PNG **RGBA de 4 canales** sobre cuadrícula transparente en el Inspector.
+  - Procesamiento completo `POST /api/matting/remove-bg` que cachea `{matte_id}_alpha.mp4` y `{matte_id}_preview.mp4` y los sirve con HTTP Range `206` en `/api/matting/matte/{matte_id}/{alpha|preview}`.
+- Integrado `alphamerge` + modos `transparent` / `blur` / `color` en `renderer.py` para componer el sujeto recortado sobre la pista inferior (`V1`) y exportar con **`h264_nvenc`**.
+- Actualizado `ProgramMonitor.tsx` con `MattedVideoLayer` (`<canvas>` 2D sincronizando video RGB + alfa en tiempo real) e insignia **Rosa Mmerf `IA`** en `TimelinePanel.tsx`.
+- Añadida documentación técnica completa en [docs/IA_PIPELINE.md](IA_PIPELINE.md).
+
+### Verificación ejecutada (v0.2.0)
+- `uv sync --directory services/media-ai-worker --extra dev --extra ai-subtitles --extra ai-matting`: OK (`onnxruntime-directml 1.24.4`, `faster-whisper 1.2.1`, `ctranslate2 4.9.5`, `opencv-python-headless 5.1.0.95`, `numpy 2.6.0`; sin conflicto de `onnxruntime` CPU).
+- `uv run --directory services/media-ai-worker pytest -v -s`: **6/6 pruebas PASSED en 3.88 s**:
+  - `RobustVideoMatting` preview RGBA + video completo: **`provider=DmlExecutionProvider`**, **9 cuadros**, streaming HTTP Range `206` OK.
+  - Exportación multi-pista `alphamerge` (V1 fondo `#730303` + V2 sujeto): **`encoderUsed=h264_nvenc`**.
+  - `faster-whisper` (`tiny` sobre audio sintético): **`deviceUsed=cuda`, `computeType=float16`**.
+  - Exportación con subtítulos `.ass` karaoke quemados: **`encoderUsed=h264_nvenc`**.
+  - Presets `.srt/.ass`, parser SRT y `silencedetect`: OK.
+- `pnpm --dir apps/desktop typecheck`: OK (0 errores).
+- `pnpm --dir apps/desktop test` (`vitest run`): **7/7 pruebas PASSED** (incluye importación SRT, estilos, `cutSilencesFromClip` con Undo/Redo y `updateClipMatting`).
+- `pnpm --dir apps/desktop build`: OK (`dist/` generado en 448 ms).
+
 ## [0.1.0-dev] · 2026-12-31
 
 ### Fase 0 — Toolchain, identidad y repositorio público

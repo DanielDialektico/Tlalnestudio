@@ -15,7 +15,8 @@
     "build:portable": "tsc --noEmit && vite build && electron-builder --win portable",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --exclude release/**",
+    "test:monitor": "node tests/monitor.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },

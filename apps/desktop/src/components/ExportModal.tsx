@@ -35,7 +35,7 @@ export function ExportModal({ open, health, onClose }: ExportModalProps) {
   const [job, setJob] = useState<ExportJobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const duration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues), [project.clips, project.subtitleCues]);
+  const duration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues, project.overlays), [project.clips, project.subtitleCues, project.overlays]);
 
   useEffect(() => {
     setOutputName(project.name);

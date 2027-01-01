@@ -1,6 +1,7 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { TopBar, type EditSubWorkspace, type PremiereMode } from './components/TopBar';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { TopBar, type PremiereMode } from './components/TopBar';
 import { MediaBin } from './components/MediaBin';
+import { EffectControlsPanel } from './components/EffectControlsPanel';
 import { SourceMonitor } from './components/SourceMonitor';
 import { ProgramMonitor } from './components/ProgramMonitor';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -8,38 +9,67 @@ import { TimelinePanel } from './components/TimelinePanel';
 import { ImportWorkspace } from './components/ImportWorkspace';
 import { ExportWorkspace } from './components/ExportWorkspace';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { MenuBar } from './components/MenuBar';
+import { GainModal } from './components/GainModal';
+import { LoudnessModal } from './components/LoudnessModal';
+import { SpeedModal } from './components/SpeedModal';
+import { ConfirmModal } from './components/ConfirmModal';
+import { useActivePanel } from './hooks/useActivePanel';
+import { useEditGestures } from './hooks/useEditGestures';
+import { useProjectProtection } from './hooks/useProjectProtection';
 import { useShortcuts } from './hooks/useShortcuts';
+import { useCommands } from './services/commandBus';
 import { useEditorStore } from './store/editorStore';
-import { fetchWorkerHealth, resolveWorkerUrl, type WorkerHealth } from './services/workerClient';
-
-const SUBWS_TO_INSPECTOR: Record<EditSubWorkspace, 'effects' | 'audio' | 'subtitles' | 'matting'> = {
-  editing: 'effects',
-  audio: 'audio',
-  subtitles: 'subtitles',
-  ai: 'matting',
-};
+import { currentLayout, useWorkspaceStore, type WorkspaceLayout } from './store/workspaceStore';
+import { fetchWorkerHealth, hydrateAssetWaveform, resolveWorkerUrl, type WorkerHealth } from './services/workerClient';
 
 const TOOL_LABELS: Record<string, string> = {
   select: 'Selección (V)',
   'track-select': 'Selec. pista adelante (A)',
+  ripple: 'Ripple (B)',
+  rolling: 'Rolling (N)',
+  slip: 'Slip (Y)',
   'rate-stretch': 'Ampliar velocidad (R)',
   blade: 'Cuchilla (C)',
+  slide: 'Slide (U)',
+  zoom: 'Zoom (Z)',
+  'track-select-back': 'Selec. pista atrás (Mayús+A)',
+  'object-mask': 'Máscara de objeto',
+  pen: 'Pluma (P)',
+  rect: 'Rectángulo',
+  ellipse: 'Elipse',
+  polygon: 'Polígono',
   hand: 'Mano (H)',
   text: 'Texto (T)',
 };
 
 export function App() {
   useShortcuts();
+  useActivePanel();
+  useEditGestures();
+  useProjectProtection();
   const [health, setHealth] = useState<WorkerHealth | null>(null);
   const [mode, setMode] = useState<PremiereMode>('edit');
-  const [editSubWorkspace, setEditSubWorkspace] = useState<EditSubWorkspace>('editing');
+  const workspace = useWorkspaceStore(currentLayout);
+  const setLayout = useWorkspaceStore((s) => s.setLayout);
+  const { sourceTab } = workspace;
+  const setSourceTab = (tab: WorkspaceLayout['sourceTab']) => {
+    if (currentLayout(useWorkspaceStore.getState()).sourceTab !== tab) setLayout({ sourceTab: tab });
+  };
+  const sourceAssetId = useEditorStore((s) => s.sourceAssetId);
+  // Abrir un medio en Origen trae ese monitor al frente.
+  useEffect(() => {
+    if (sourceAssetId) setSourceTab('source');
+  }, [sourceAssetId]);
+  useCommands({
+    'app.mode': (next) => setMode(next as PremiereMode),
+    'app.shortcuts': () => setShortcutsOpen(true),
+    'source.tab': (tab) => setSourceTab(tab as typeof sourceTab),
+  });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   // Dimensiones redimensionables del layout exacto de Adobe Premiere Pro 2027
-  const [projectBinWidth, setProjectBinWidth] = useState(310);
-  const [propsWidth, setPropsWidth] = useState(330);
-  const [bottomHeight, setBottomHeight] = useState(325);
-  const [colorControlsHeight, setColorControlsHeight] = useState(275);
+  const { binWidth: projectBinWidth, propsWidth, bottomHeight, colorHeight: colorControlsHeight } = workspace;
 
   const statusMessage = useEditorStore((s) => s.statusMessage);
   const project = useEditorStore((s) => s.project);
@@ -47,6 +77,23 @@ export function App() {
   const setSelectedClipId = useEditorStore((s) => s.setSelectedClipId);
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
   const tool = useEditorStore((s) => s.tool);
+
+  // Los picos se omiten al guardar. Restaurarlos después de abrir un proyecto o recuperar el motor.
+  const ready = Boolean(health);
+  const fetchingPeaks = useRef(new WeakSet<object>());
+  useEffect(() => {
+    if (!ready) return;
+    for (const asset of project.assets) {
+      if (asset.waveformPeaks || asset.waveformUrl !== '/api/media/waveform/' + asset.id || !/^[\w-]+$/.test(asset.id)) continue;
+      if (fetchingPeaks.current.has(asset)) continue;
+      fetchingPeaks.current.add(asset);
+      void hydrateAssetWaveform(asset).then(({ waveformPeaks }) => {
+        fetchingPeaks.current.delete(asset);
+        const state = useEditorStore.getState();
+        if (state.project.assets.includes(asset)) state.updateAssetWaveform(asset.id, waveformPeaks ?? []);
+      });
+    }
+  }, [project.assets, ready]);
 
   useEffect(() => {
     let active = true;
@@ -75,10 +122,10 @@ export function App() {
     const initCol = colorControlsHeight;
 
     const onMove = (ev: PointerEvent) => {
-      if (axis === 'projectBin') setProjectBinWidth(Math.min(520, Math.max(220, initBin + (ev.clientX - startX))));
-      else if (axis === 'props') setPropsWidth(Math.min(520, Math.max(260, initProps - (ev.clientX - startX))));
-      else if (axis === 'bottom') setBottomHeight(Math.min(540, Math.max(210, initBot - (ev.clientY - startY))));
-      else setColorControlsHeight(Math.min(460, Math.max(190, initCol - (ev.clientY - startY))));
+      if (axis === 'projectBin') setLayout({ binWidth: Math.min(520, Math.max(220, initBin + (ev.clientX - startX))) });
+      else if (axis === 'props') setLayout({ propsWidth: Math.min(520, Math.max(260, initProps - (ev.clientX - startX))) });
+      else if (axis === 'bottom') setLayout({ bottomHeight: Math.min(540, Math.max(210, initBot - (ev.clientY - startY))) });
+      else setLayout({ colorHeight: Math.min(460, Math.max(190, initCol - (ev.clientY - startY))) });
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -93,12 +140,11 @@ export function App() {
 
   return (
     <div className="tl-app-shell">
+      <MenuBar />
       <TopBar
         health={health}
         mode={mode}
-        editSubWorkspace={editSubWorkspace}
         onSelectMode={setMode}
-        onSelectEditSubWorkspace={setEditSubWorkspace}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
@@ -117,7 +163,18 @@ export function App() {
             className="tl-premiere-top"
             style={{ gridTemplateColumns: `minmax(0, 1fr) 2px minmax(0, 1fr) 5px ${propsWidth}px` }}
           >
-            <SourceMonitor />
+            <div className="tl-source-group">
+              <div className="tl-tabs-row" role="tablist">
+                <button type="button" role="tab" aria-selected={sourceTab === 'source'} className={`tl-tab-btn ${sourceTab === 'source' ? 'active' : ''}`} onClick={() => setSourceTab('source')}>
+                  Origen
+                </button>
+                <button type="button" role="tab" aria-selected={sourceTab === 'controls'} className={`tl-tab-btn ${sourceTab === 'controls' ? 'active' : ''}`} onClick={() => setSourceTab('controls')}>
+                  Controles de efectos
+                </button>
+              </div>
+              <SourceMonitor hidden={sourceTab !== 'source'} />
+              {sourceTab === 'controls' && <EffectControlsPanel />}
+            </div>
             <div className="tl-divider-static" />
             <ProgramMonitor />
             <div
@@ -125,7 +182,7 @@ export function App() {
               title="Redimensionar Propiedades"
               onPointerDown={(e) => startResize(e, 'props')}
             />
-            <InspectorPanel health={health} forcedTab={SUBWS_TO_INSPECTOR[editSubWorkspace]} />
+            <InspectorPanel health={health} forcedTab={workspace.inspectorTab} />
           </div>
 
           <div
@@ -223,7 +280,7 @@ export function App() {
       <footer className="tl-statusbar">
         <span>
           {statusMessage ??
-            'Premiere Layout · Arrastra medios de Proyecto a Cronología · Doble clic abre Origen · Herramientas V/A/R/C/H/T'}
+            'Premiere Layout · Arrastra medios de Proyecto a Cronología · Doble clic abre Origen · Herramientas V/A/B/N/R/Y/C/H/T'}
         </span>
         <span>
           Herramienta: <strong style={{ color: 'var(--cian)' }}>{TOOL_LABELS[tool] ?? tool}</strong> ·{' '}
@@ -232,6 +289,10 @@ export function App() {
       </footer>
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <SpeedModal />
+      <GainModal />
+      <LoudnessModal />
+      <ConfirmModal />
     </div>
   );
 }

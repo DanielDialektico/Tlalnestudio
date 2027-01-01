@@ -131,7 +131,7 @@ def _extract_wav_16k(
         cmd.extend(["-t", f"{duration:.3f}"])
     cmd.extend(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)])
 
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Error extrayendo audio WAV para Whisper: {res.stderr[-400:]}")
 
@@ -339,7 +339,7 @@ def detect_silences(asset_id: str, noise_db: float = -35.0, min_duration_sec: fl
         "null",
         "-",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
     stderr = res.stderr or ""
 
     silences: list[dict[str, float]] = []

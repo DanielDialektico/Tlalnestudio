@@ -1,6 +1,7 @@
-export type TrackKind = 'video' | 'audio' | 'subtitle';
+/** Las pistas `graphic` comparten orden con las de video: la de número mayor queda encima. */
+export type TrackKind = 'video' | 'graphic' | 'audio' | 'subtitle';
 export type ClipKind = 'video' | 'audio' | 'image';
-export type EditorTool = 'select' | 'track-select' | 'rate-stretch' | 'blade' | 'hand' | 'text';
+export type EditorTool = 'select' | 'track-select' | 'ripple' | 'rolling' | 'slip' | 'slide' | 'rate-stretch' | 'blade' | 'hand' | 'text' | 'zoom' | 'track-select-back' | 'object-mask' | 'pen' | 'rect' | 'ellipse' | 'polygon';
 export type SafeGuideMode = 'none' | 'title' | 'stories' | 'feed';
 export type AspectPresetId = 'youtube-1080' | 'youtube-4k' | 'stories-916' | 'feed-45';
 export type SubtitlePreset = 'dialektico-classic' | 'dialektico-karaoke' | 'dialektico-pixel';
@@ -9,7 +10,8 @@ export type MattingMode = 'fast_rvm' | 'quality_birefnet';
 export type MattingBgMode = 'transparent' | 'blur' | 'color';
 
 export type EasingType = 'linear' | 'hold' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'cubic-bezier';
-export type KeyframeableProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volumeDb';
+export type KeyframeableProp = 'x' | 'y' | 'scale' | 'scaleY' | 'rotation' | 'anchorX' | 'anchorY' | 'opacity' | 'volumeDb' | CropProp;
+export type CropProp = 'cropLeft' | 'cropTop' | 'cropRight' | 'cropBottom';
 export type VideoTransitionType =
   | 'none'
   | 'cross-dissolve'
@@ -19,9 +21,27 @@ export type VideoTransitionType =
   | 'slide-left'
   | 'zoom-in'
   | 'pixelize'
-  | 'glitch';
+  | 'glitch'
+  /** Las demás son sombreadores de `engine/shaders.ts`. */
+  | (string & {});
 export type AudioFadeCurve = 'qsin' | 'exp' | 'tri';
-export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay';
+/** Mismos nombres que CSS, así la vista previa no traduce nada. El orden y los grupos son los de Premiere. */
+export const BLEND_MODES = [
+  ['normal', 'Normal'],
+  ['darken', 'Oscurecer'],
+  ['multiply', 'Multiplicar'],
+  ['color-burn', 'Subexponer color'],
+  ['lighten', 'Aclarar'],
+  ['screen', 'Trama'],
+  ['color-dodge', 'Sobreexponer color'],
+  ['plus-lighter', 'Sobreexposición lineal (añadir)'],
+  ['overlay', 'Superponer'],
+  ['soft-light', 'Luz suave'],
+  ['hard-light', 'Luz fuerte'],
+  ['difference', 'Diferencia'],
+  ['exclusion', 'Exclusión'],
+] as const;
+export type BlendMode = (typeof BLEND_MODES)[number][0];
 export type AnimationPresetId = 'fade-in-out' | 'zoom-in-smooth' | 'slide-up-in' | 'pop-in' | 'camera-shake';
 
 export interface Keyframe {
@@ -35,14 +55,32 @@ export interface Keyframe {
 export interface ClipTransition {
   type: VideoTransitionType;
   durationSec: number;
+  /** Ajustes propios de la transición; los que faltan valen lo predeterminado. */
+  params?: Record<string, number | string | boolean>;
+  /** Clip que sale, si cruza un corte. Lo pone `expandCuts`. */
+  fromClipId?: string;
+}
+
+/** Transición entre un clip y el que está pegado a su derecha. Se guarda en el de la izquierda. */
+export interface CutTransition extends ClipTransition {
+  /** Centrada en el corte, terminando en él o empezando en él. */
+  align: 'center' | 'end' | 'start';
+  nextId: string;
+  /** Solo en audio. */
+  curve?: AudioFadeCurve;
 }
 
 export interface ClipTransform {
   x: number;
   y: number;
+  /** Ancho; también el alto mientras `scaleY` no tenga valor (escala uniforme). */
   scale: number;
+  scaleY?: number | null;
   rotation: number;
   opacity: number;
+  /** Punto fijo de escala y giro: px del proyecto a escala 1, desde el centro de la imagen. */
+  anchorX?: number;
+  anchorY?: number;
 }
 
 export interface ClipAudio {
@@ -74,6 +112,9 @@ export interface ClipColor {
   tint: number;
   highlights: number;
   shadows: number;
+  whites?: number;
+  blacks?: number;
+  vibrance?: number;
   lutId: string | null;
   lutIntensity: number;
 }
@@ -139,6 +180,10 @@ export interface SubtitleStyle {
 
 export interface MediaAsset {
   id: string;
+  /** El medio es una secuencia del proyecto, no un archivo. */
+  sequenceId?: string;
+  /** Carpeta de Proyecto que lo contiene. */
+  binId?: string | null;
   name: string;
   kind: ClipKind;
   sourcePath: string;
@@ -166,6 +211,22 @@ export interface Track {
   solo: boolean;
   locked: boolean;
   visible: boolean;
+  /** Destino de Insertar, Sobrescribir y Pegar. Solo una pista por tipo. */
+  target?: boolean;
+  /** Volumen y balance de la pista en el mezclador; se suman a los de cada clip. */
+  volumeDb?: number;
+  pan?: number;
+  /** Alto en la cronología, en píxeles. */
+  height?: number;
+}
+
+/** Un efecto de la pila del clip. Los tipos y sus parámetros están en `EFFECT_DEFAULTS` de effectOps.ts. */
+export interface EffectEntry {
+  id: string;
+  type: string;
+  enabled: boolean;
+  params: Record<string, number | string | boolean>;
+  keyframes?: Record<string, Keyframe[]>;
 }
 
 export interface TimelineClip {
@@ -189,8 +250,32 @@ export interface TimelineClip {
   matting: ClipMatting;
   transitionIn: ClipTransition;
   transitionOut: ClipTransition;
+  cutOut?: CutTransition;
+  /** Segundos con el primer o el último fotograma congelado. Solo los pone `expandCuts`. */
+  holdStartSec?: number;
+  holdEndSec?: number;
+
   keyframes: Partial<Record<KeyframeableProp, Keyframe[]>>;
+  /** Sin pila, los efectos se deducen de `color` y `effects`. */
+  effectStack?: EffectEntry[];
+  /** Clip apagado (Mayús+E): sigue en la cronología, pero no se ve, no suena ni se exporta. */
+  disabled?: boolean;
+  /** Capa de ajuste: no tiene medio propio, sus efectos cambian todo lo que hay debajo. */
+  adjustment?: boolean;
+  /** Etiqueta de color en la cronología. */
+  labelColor?: string;
 }
+
+export const LABEL_COLORS: [string, string][] = [
+  ['Violeta', '#A78BFA'],
+  ['Azul', '#5B8DEF'],
+  ['Cian', '#3FE0D0'],
+  ['Verde', '#5CCB5F'],
+  ['Amarillo', '#E8B04B'],
+  ['Naranja', '#F08A4B'],
+  ['Rojo', '#E5484D'],
+  ['Rosa', '#FF66CC'],
+];
 
 export interface SubtitleCue {
   id: string;
@@ -208,7 +293,7 @@ export interface ProjectSettings {
   sampleRate: number;
 }
 
-export type GraphicOverlayKind = 'lower-third' | 'title-card' | 'rpg-dialog' | 'chapter-badge' | 'outro-dialektico';
+export type GraphicOverlayKind = 'lower-third' | 'title-card' | 'rpg-dialog' | 'chapter-badge' | 'outro-dialektico' | 'text' | 'shape';
 export type GraphicCharacter = 'none' | 'mmerf' | 'dialektico' | 'aelacor' | 'kagnadi';
 
 export interface GraphicOverlay {
@@ -223,7 +308,80 @@ export interface GraphicOverlay {
   x: number;
   y: number;
   scale: number;
+  /** Pista de gráficos; sin valor, la primera. */
+  trackId?: string;
+  /** Solo en `kind: 'text'`: texto libre, con sus líneas en `title`. */
+  textStyle?: TextStyle;
+  /** Solo en `kind: 'shape'`. */
+  shape?: ShapeStyle;
 }
+
+/** Medidas en píxeles del proyecto; la posición es el centro. */
+export interface ShapeStyle {
+  type: 'rect' | 'ellipse' | 'polygon';
+  width: number;
+  height: number;
+  rotation: number;
+  /** Radio de las esquinas del rectángulo. */
+  radius: number;
+  sides: number;
+  fill: string;
+  fillOpacity: number;
+  strokeColor: string;
+  strokeWidth: number;
+}
+
+export const DEFAULT_SHAPE: ShapeStyle = {
+  type: 'rect',
+  width: 400,
+  height: 240,
+  rotation: 0,
+  radius: 0,
+  sides: 6,
+  fill: '#3FE0D0',
+  fillOpacity: 1,
+  strokeColor: '#FFFFFF',
+  strokeWidth: 0,
+};
+
+/** Medidas en píxeles del proyecto. */
+export interface TextStyle {
+  font: string;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+  color: string;
+  align: 'left' | 'center' | 'right';
+  /** Separación entre líneas, en veces el tamaño. */
+  lineHeight: number;
+  strokeColor: string;
+  strokeWidth: number;
+  shadowColor: string;
+  shadowOpacity: number;
+  shadowDistance: number;
+  /** Como en Premiere: 0 es hacia arriba y crece en el sentido del reloj. */
+  shadowAngle: number;
+  backgroundColor: string;
+  backgroundOpacity: number;
+}
+
+export const DEFAULT_TEXT_STYLE: TextStyle = {
+  font: 'Rubik',
+  size: 100,
+  bold: true,
+  italic: false,
+  color: '#FFFFFF',
+  align: 'center',
+  lineHeight: 1.2,
+  strokeColor: '#000000',
+  strokeWidth: 0,
+  shadowColor: '#000000',
+  shadowOpacity: 0,
+  shadowDistance: 6,
+  shadowAngle: 135,
+  backgroundColor: '#000000',
+  backgroundOpacity: 0,
+};
 
 export interface GraphicTemplateSpec {
   kind: GraphicOverlayKind;
@@ -237,6 +395,26 @@ export interface GraphicTemplateSpec {
 }
 
 export const GRAPHIC_TEMPLATES: GraphicTemplateSpec[] = [
+  {
+    kind: 'shape',
+    label: 'Forma',
+    description: 'Rectángulo, elipse o polígono con relleno y trazo',
+    defaultTitle: 'Forma',
+    defaultSubtitle: '',
+    defaultCharacter: 'none',
+    defaultAccent: '#3FE0D0',
+    defaultDurationSec: 5,
+  },
+  {
+    kind: 'text',
+    label: 'Texto',
+    description: 'Texto libre con fuente, color, trazo, fondo y sombra',
+    defaultTitle: 'Texto nuevo',
+    defaultSubtitle: '',
+    defaultCharacter: 'none',
+    defaultAccent: '#FF66CC',
+    defaultDurationSec: 5,
+  },
   {
     kind: 'lower-third',
     label: 'Lower Third Dialéktico',
@@ -289,6 +467,32 @@ export const GRAPHIC_TEMPLATES: GraphicTemplateSpec[] = [
   },
 ];
 
+export interface SequenceMarker {
+  id: string;
+  timeSec: number;
+  name: string;
+  color: string;
+}
+
+/** Una secuencia que no está abierta. */
+export interface SequenceData {
+  id: string;
+  tracks: Track[];
+  clips: TimelineClip[];
+  subtitleCues: SubtitleCue[];
+  overlays: GraphicOverlay[];
+  markers?: SequenceMarker[];
+  inSec?: number | null;
+  outSec?: number | null;
+  playheadSec?: number;
+}
+
+export interface ProjectBin {
+  id: string;
+  name: string;
+  parentId: string | null;
+}
+
 export interface TlalneProject {
   schemaVersion: string;
   id: string;
@@ -301,6 +505,15 @@ export interface TlalneProject {
   subtitleStyle: SubtitleStyle;
   audioMaster: AudioMasterSettings;
   overlays: GraphicOverlay[];
+  /** Entrada y salida de la secuencia (I y O). */
+  inSec?: number | null;
+  outSec?: number | null;
+  markers?: SequenceMarker[];
+  /** Secuencia abierta; las demás están en `sequences`. */
+  sequenceId?: string;
+  sequences?: SequenceData[];
+  /** Carpetas del panel Proyecto. */
+  bins?: ProjectBin[];
 }
 
 export interface AspectPreset {
@@ -322,8 +535,11 @@ export const DEFAULT_TRANSFORM: ClipTransform = {
   x: 0,
   y: 0,
   scale: 1,
+  scaleY: null,
   rotation: 0,
   opacity: 1,
+  anchorX: 0,
+  anchorY: 0,
 };
 
 export const DEFAULT_AUDIO: ClipAudio = {
@@ -355,6 +571,9 @@ export const DEFAULT_COLOR: ClipColor = {
   tint: 0,
   highlights: 0,
   shadows: 0,
+  whites: 0,
+  blacks: 0,
+  vibrance: 0,
   lutId: null,
   lutIntensity: 1,
 };
@@ -371,9 +590,17 @@ export const DEFAULT_EFFECTS: ClipEffects = {
   blendMode: 'normal',
 };
 
+export const DEFAULT_VIDEO_TRANSITION_FRAMES = 25;
+export const DEFAULT_AUDIO_TRANSITION_SEC = 1;
+
+export function transitionDuration(kind: TimelineClip['kind'], fps: number, clipDuration = Infinity): number {
+  const seconds = kind === 'audio' ? DEFAULT_AUDIO_TRANSITION_SEC : DEFAULT_VIDEO_TRANSITION_FRAMES / (fps || 30);
+  return Math.min(seconds, clipDuration / 2);
+}
+
 export const DEFAULT_TRANSITION: ClipTransition = {
   type: 'none',
-  durationSec: 0.5,
+  durationSec: transitionDuration('video', 30),
 };
 
 export const DEFAULT_MATTING: ClipMatting = {
@@ -400,6 +627,7 @@ export function hasActiveEffects(clip: TimelineClip): boolean {
   const fx = clip.effects ?? DEFAULT_EFFECTS;
   const col = clip.color ?? DEFAULT_COLOR;
   return Boolean(
+    clip.effectStack?.some((e) => e.enabled) ||
     fx.pixelArt.enabled ||
       fx.chromaKey.enabled ||
       fx.blurPx > 0.1 ||

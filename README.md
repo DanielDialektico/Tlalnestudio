@@ -1,5 +1,7 @@
 # Tlalnestudio
 
+[Pruebas de edición, máscaras y comparación con Premiere 2027](docs/PRUEBAS_PREMIERE_2027.md)
+
 **Editor de video no lineal (NLE) nativo de escritorio estilo Premiere Pro, local-first, acelerado por GPU y con identidad visual Dialéktico Códice Pixel.**
 
 Repositorio público: <https://github.com/DanielDialektico/Tlalnestudio>
@@ -21,7 +23,7 @@ Consulta todos los detalles en [docs/SETUP.md](docs/SETUP.md) y la auditoría de
 ## ¿Qué incluye Tlalnestudio (`v0.6.0`)?
 
 - **Interfaz espejo de Adobe Premiere Pro 2027 (en estilo Dialéktico Códice Pixel):** barra superior de 4 etapas (**`Importar` | `Editar` | `Color` | `Exportar`**). En **`Editar`**: fila superior con **`Origen`** (siempre acoplado con `In/Out`, `V+A / Solo V / Solo A` y cámara PNG) + **`Programa`** + **`Propiedades`**; fila inferior con **`Proyecto`** (buscador, cuadrícula/lista, tamaño de miniaturas y plantillas) + **barra vertical de herramientas** (`V` Selección, `A` Selec. pista adelante, `R` Ampliar velocidad, `C` Cuchilla, `H` Mano, `T` Texto) + **`Cronología`** + **medidor vertical Stereo dB Master (`0` a `-54 dB`)**. Modo **`Color`** con Monitor amplio, Lumetri/LUT/Pixel Art y **`ClipGrid`**; modo **`Exportar`** con `Destinos`, `Ajustes` y resumen `Origen` vs `Salida`.
-- **Timeline multipista:** pistas `G1` (gráficos Códice Pixel arrastrables y recortables), `V1..Vn`, `S1` (subtítulos), `A1..An`, corte con cuchilla (`C` / `Ctrl+K`), recorte (*trim*), borrado *ripple* (`Shift+Del`), *snapping* magnético (`S`) y **desvinculación audio/video (`Ctrl+L`)**.
+- **Timeline multipista:** pistas `G1` (gráficos Códice Pixel arrastrables y recortables), `V1..Vn`, `S1` (subtítulos), `A1..An`, selección múltiple (`Shift+clic`, recuadro, `Ctrl+A`), copiar y pegar, corte con cuchilla (`C` / `Ctrl+K`), recorte (*trim*), Ripple (`B`), Rolling (`N`), Slip (`Y`), borrado *ripple* (`Shift+Del`), *snapping* magnético (`S`) y **desvinculación audio/video (`Ctrl+L`)**.
 - **Monitor de Programa en tiempo real:** scrubber, zoom (`Ajustar/50%/100%/150%`), controles `J/K/L`, `Espacio`, guías de zona segura Dialéktico (`16:9`, `9:16`, `4:5`), reposicionamiento directo de overlays `G1` con el mouse y preview en vivo de **LUTs `.cube`** y **Shader Pixel Art Dialéktico** tanto en video como en imágenes.
 - **Exportación acelerada por GPU:** FFmpeg con `h264_nvenc` / `hevc_nvenc` (y fallback `libx264`), presets por plataforma (`1080p YouTube`, `720p`, `4K`, `9:16 Reels`, `4:5 Feed`), estimación de tamaño y botón nativo **«Abrir carpeta del MP4»**.
 - **Subtítulos automáticos locales (Fase 4):** `faster-whisper` (`tiny` → `large-v3-turbo`) en GPU CUDA (`float16`), timestamps por palabra, presets Dialéktico (Clásico, Karaoke `\kf`, Pixel), `.srt/.ass`, quemado FFmpeg y corte automático de silencios.

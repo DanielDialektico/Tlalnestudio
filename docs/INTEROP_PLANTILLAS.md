@@ -45,6 +45,9 @@ Atajos predeterminados estilo Premiere Pro (todos reasignables desde el botón *
 | Reproducir / Pausar | `Space` |
 | Shuttle Reversa / Pausa / Adelante | `J` / `K` / `L` |
 | Selección / Cuchilla / Imán | `V` / `C` / `S` |
+| Ripple / Rolling / Slip | `B` / `N` / `Y` |
+| Seleccionar todo | `Ctrl+A` |
+| Copiar / Cortar / Pegar en el cabezal | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
 | Cortar en el cabezal | `Ctrl+K` |
 | Desvincular audio y video | `Ctrl+L` |
 | Congelar cuadro (2 s) | `F` |

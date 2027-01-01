@@ -19,6 +19,7 @@ apps/desktop/src-tauri/target/
 # Caché, modelos de IA y exportaciones locales
 cache/
 exports/
+/Ejemplos/Orbita/
 models/
 *.onnx
 *.pt

@@ -9,6 +9,8 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: '127.0.0.1',
+    // Los sombreadores están en la carpeta del worker.
+    fs: { allow: ['../..'] },
   },
   build: {
     outDir: 'dist',

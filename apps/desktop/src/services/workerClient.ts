@@ -1,6 +1,8 @@
-import type { MattingBgMode, MattingMode, MediaAsset, SubtitleCue, SubtitleStyle, TlalneProject } from '../types/project';
+import type { EffectEntry, MattingBgMode, MattingMode, MediaAsset, SubtitleCue, SubtitleStyle, TlalneProject } from '../types/project';
 
-export const WORKER_BASE_URL = 'http://127.0.0.1:8765';
+// La app de escritorio arranca su propio motor en un puerto libre; en el navegador se usa el de desarrollo.
+export const WORKER_BASE_URL =
+  (typeof window !== 'undefined' && window.tlalneDesktop?.workerUrl) || 'http://127.0.0.1:8765';
 
 export interface WorkerHealth {
   status: string;
@@ -113,13 +115,13 @@ export async function importMediaPathToWorker(filePath: string): Promise<MediaAs
   return await hydrateAssetWaveform(asset);
 }
 
-async function hydrateAssetWaveform(asset: MediaAsset): Promise<MediaAsset> {
+export async function hydrateAssetWaveform(asset: MediaAsset): Promise<MediaAsset> {
   if (asset.waveformUrl) {
     try {
       const wfRes = await fetch(resolveWorkerUrl(asset.waveformUrl)!);
       if (wfRes.ok) {
         const data = (await wfRes.json()) as { peaks?: number[] };
-        asset.waveformPeaks = data.peaks ?? [];
+        if (Array.isArray(data.peaks) && data.peaks.every(Number.isFinite)) return { ...asset, waveformPeaks: data.peaks };
       }
     } catch {
       // Waveform optional on preview error
@@ -127,6 +129,8 @@ async function hydrateAssetWaveform(asset: MediaAsset): Promise<MediaAsset> {
   }
   return asset;
 }
+
+export type ExportFormat = 'mp4' | 'mov' | 'gif' | 'wav' | 'mp3';
 
 export async function startExportRender(
   project: TlalneProject,
@@ -138,6 +142,7 @@ export async function startExportRender(
     fps: number;
     crf: number;
     burnSubtitles: boolean;
+    format?: ExportFormat;
   }
 ): Promise<ExportJobStatus> {
   const res = await fetch(`${WORKER_BASE_URL}/api/export/render`, {
@@ -174,6 +179,7 @@ export async function startSubtitleJob(payload: {
   sourceOutSec?: number;
   timelineOffsetSec?: number;
 }): Promise<SubtitleJobStatus> {
+  requireFile(payload.assetId);
   const res = await fetch(`${WORKER_BASE_URL}/api/subtitles/transcribe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -199,6 +205,7 @@ export async function detectAssetSilences(
   noiseDb = -35,
   minDurationSec = 0.45
 ): Promise<SilenceInterval[]> {
+  requireFile(assetId);
   const res = await fetch(`${WORKER_BASE_URL}/api/subtitles/detect-silences`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -210,6 +217,36 @@ export async function detectAssetSilences(
   }
   const data = (await res.json()) as { silences: SilenceInterval[] };
   return data.silences;
+}
+
+/** Procesa el audio de un tramo con sus efectos y devuelve la dirección del resultado. */
+export interface LoudnessReading {
+  integrated: number | null;
+  range: number | null;
+  peak: number | null;
+  history: number[];
+}
+
+export async function measureAudio(payload: Parameters<typeof processAudio>[0], signal: AbortSignal): Promise<LoudnessReading> {
+  requireFile(payload.assetId);
+  const response = await fetch(`${WORKER_BASE_URL}/api/audio/loudness`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'No se pudo medir el audio');
+  return data;
+}
+
+export async function processAudio(payload: { assetId: string; sourcePath: string; startSec: number; endSec: number; effects: EffectEntry[] }): Promise<string> {
+  requireFile(payload.assetId);
+  const res = await fetch(`${WORKER_BASE_URL}/api/audio/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { url?: string; detail?: unknown };
+  if (!res.ok || !data.url) throw new Error(typeof data.detail === 'string' ? data.detail : 'No se pudo procesar el audio');
+  return resolveWorkerUrl(data.url)!;
 }
 
 export async function exportSubtitlesFile(payload: {
@@ -240,6 +277,7 @@ export async function fetchMattingPreviewFrame(payload: {
   featherPx: number;
   choke: number;
 }): Promise<{ blobUrl: string; provider: string }> {
+  requireFile(payload.assetId);
   const res = await fetch(`${WORKER_BASE_URL}/api/matting/preview-frame`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -265,6 +303,7 @@ export async function startMattingJob(payload: {
   sourceInSec?: number;
   sourceOutSec?: number;
 }): Promise<MattingJobStatus> {
+  requireFile(payload.assetId);
   const res = await fetch(`${WORKER_BASE_URL}/api/matting/remove-bg`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -275,6 +314,56 @@ export async function startMattingJob(payload: {
     throw new Error(text || 'No se pudo iniciar la eliminación de fondo');
   }
   return (await res.json()) as MattingJobStatus;
+}
+
+/** Estas funciones leen el archivo original, que una secuencia anidada no tiene. */
+function requireFile(assetId: string) {
+  if (assetId.startsWith('seq_')) throw new Error('Esto trabaja sobre archivos: abre la secuencia y aplícalo a sus clips.');
+}
+
+export interface ObjectRegion {
+  /** Recuadro en fracciones de la imagen original. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  add: boolean;
+}
+
+interface ObjectMaskPayload {
+  assetId: string;
+  featherPx?: number;
+  choke?: number;
+  regions: ObjectRegion[];
+  timeSec: number;
+  invert: boolean;
+  sourceInSec?: number;
+  sourceOutSec?: number;
+}
+
+async function postObjectMask(path: string, payload: ObjectMaskPayload): Promise<Response> {
+  requireFile(payload.assetId);
+  const res = await fetch(`${WORKER_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, timeSec: Math.max(0, payload.timeSec) }),
+  }).catch(() => {
+    throw new Error('El motor local no responde. La máscara de objeto lo necesita encendido.');
+  });
+  if (!res.ok) {
+    const detail = await res.json().then((d: { detail?: unknown }) => d.detail, () => null);
+    throw new Error(typeof detail === 'string' ? detail : 'No se pudo crear la máscara de objeto.');
+  }
+  return res;
+}
+
+/** Selección en un cuadro: imagen blanca con la máscara en su transparencia. */
+export async function previewObjectMask(payload: ObjectMaskPayload): Promise<string> {
+  return URL.createObjectURL(await (await postObjectMask('/api/matting/object/preview', payload)).blob());
+}
+
+export async function startObjectMask(payload: ObjectMaskPayload): Promise<MattingJobStatus> {
+  return (await (await postObjectMask('/api/matting/object', payload)).json()) as MattingJobStatus;
 }
 
 export async function pollMattingJob(jobId: string): Promise<MattingJobStatus> {

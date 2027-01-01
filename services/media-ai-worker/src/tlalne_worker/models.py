@@ -18,28 +18,41 @@ VideoTransitionType = Literal[
     "glitch",
 ]
 AudioFadeCurve = Literal["qsin", "exp", "tri"]
-BlendMode = Literal["normal", "screen", "multiply", "overlay"]
+BlendMode = Literal[
+    "normal", "darken", "multiply", "color-burn", "lighten", "screen", "color-dodge", "plus-lighter",
+    "overlay", "soft-light", "hard-light", "difference", "exclusion",
+]
 
 
 class Keyframe(BaseModel):
     id: str
-    timeSec: float = Field(ge=0.0)
+    # Negativo: quedó antes del inicio al recortar el clip, pero su curva sigue contando.
+    timeSec: float
     value: float
     easing: EasingType = "linear"
     bezier: Optional[list[float]] = None
 
 
 class ClipTransition(BaseModel):
-    type: VideoTransitionType = "none"
-    durationSec: float = Field(default=0.5, ge=0.05, le=5.0)
+    """Las ocho primeras se calculan por clip; las demás son sombreadores de `shaders/transitions.glsl`."""
+
+    type: VideoTransitionType | str = "none"
+    durationSec: float = Field(default=25 / 30, gt=0, le=5.0)
+    params: dict[str, bool | float | str] = Field(default_factory=dict)
+    # Clip que sale, si la transición cruza un corte.
+    fromClipId: Optional[str] = None
 
 
 class ClipTransform(BaseModel):
     x: float = 0.0
     y: float = 0.0
     scale: float = 1.0
+    scaleY: Optional[float] = None  # sin valor, el alto sigue a `scale`
     rotation: float = 0.0
     opacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Punto fijo de escala y giro: px del proyecto a escala 1, desde el centro de la imagen.
+    anchorX: float = 0.0
+    anchorY: float = 0.0
 
 
 class ClipAudio(BaseModel):
@@ -71,6 +84,9 @@ class ClipColor(BaseModel):
     tint: float = Field(default=0.0, ge=-1.0, le=1.0)
     highlights: float = Field(default=0.0, ge=-1.0, le=1.0)
     shadows: float = Field(default=0.0, ge=-1.0, le=1.0)
+    whites: float = Field(default=0.0, ge=-1.0, le=1.0)
+    blacks: float = Field(default=0.0, ge=-1.0, le=1.0)
+    vibrance: float = Field(default=0.0, ge=-1.0, le=1.0)
     lutId: Optional[str] = None
     lutIntensity: float = Field(default=1.0, ge=0.0, le=1.0)
 
@@ -89,10 +105,10 @@ class PixelArtEffect(BaseModel):
 
 
 class CropEffect(BaseModel):
-    top: float = Field(default=0.0, ge=0.0, le=45.0)
-    right: float = Field(default=0.0, ge=0.0, le=45.0)
-    bottom: float = Field(default=0.0, ge=0.0, le=45.0)
-    left: float = Field(default=0.0, ge=0.0, le=45.0)
+    top: float = Field(default=0.0, ge=0.0, le=100.0)
+    right: float = Field(default=0.0, ge=0.0, le=100.0)
+    bottom: float = Field(default=0.0, ge=0.0, le=100.0)
+    left: float = Field(default=0.0, ge=0.0, le=100.0)
 
 
 class ClipEffects(BaseModel):
@@ -150,17 +166,30 @@ class MediaAsset(BaseModel):
     thumbnailUrl: Optional[str] = None
     waveformUrl: Optional[str] = None
     streamUrl: Optional[str] = None
+    sequenceId: Optional[str] = None  # el medio es una secuencia del proyecto
 
 
 class Track(BaseModel):
     id: str
     name: str
-    kind: Literal["video", "audio", "subtitle"]
+    kind: Literal["video", "graphic", "audio", "subtitle"]
     order: int
     muted: bool = False
     solo: bool = False
     locked: bool = False
     visible: bool = True
+    volumeDb: float = Field(default=0.0, ge=-60.0, le=12.0)
+    pan: float = Field(default=0.0, ge=-1.0, le=1.0)
+
+
+class EffectEntry(BaseModel):
+    """Un efecto de la pila del clip. Los tipos y sus parámetros están en `effect_ops.EFFECT_DEFAULTS`."""
+
+    id: str
+    type: str
+    enabled: bool = True
+    params: dict[str, bool | float | str] = Field(default_factory=dict)
+    keyframes: dict[str, list[Keyframe]] = Field(default_factory=dict)
 
 
 class TimelineClip(BaseModel):
@@ -182,9 +211,23 @@ class TimelineClip(BaseModel):
     color: ClipColor = Field(default_factory=ClipColor)
     effects: ClipEffects = Field(default_factory=ClipEffects)
     matting: ClipMatting = Field(default_factory=ClipMatting)
+    # Capa de ajuste: sus efectos se aplican a todo lo que tiene debajo.
+    adjustment: bool = False
     transitionIn: ClipTransition = Field(default_factory=ClipTransition)
     transitionOut: ClipTransition = Field(default_factory=ClipTransition)
+    # Fotograma del borde congelado, donde a una transición le falta material.
+    holdStartSec: float = Field(default=0.0, ge=0.0)
+    holdEndSec: float = Field(default=0.0, ge=0.0)
     keyframes: dict[str, list[Keyframe]] = Field(default_factory=dict)
+    # Sin pila, los efectos se deducen de `color` y `effects`.
+    effectStack: Optional[list[EffectEntry]] = None
+    # Solo para exportar por partes (gl_streams.py): un trozo del clip recuerda en qué instante del original empieza,
+    # cuánto dura el original, entre qué instantes se ve y desde dónde conviene leer el archivo.
+    localOffsetSec: float = 0.0
+    fullDurationSec: Optional[float] = None
+    visibleFromSec: Optional[float] = None
+    visibleToSec: Optional[float] = None
+    seekSec: float = 0.0
 
 
 class SubtitleCue(BaseModel):
@@ -203,8 +246,41 @@ class ProjectSettings(BaseModel):
     sampleRate: int = 48000
 
 
-GraphicOverlayKind = Literal["lower-third", "title-card", "rpg-dialog", "chapter-badge", "outro-dialektico"]
+GraphicOverlayKind = Literal["lower-third", "title-card", "rpg-dialog", "chapter-badge", "outro-dialektico", "text", "shape"]
 GraphicCharacter = Literal["none", "mmerf", "dialektico", "aelacor", "kagnadi"]
+
+
+class TextStyle(BaseModel):
+    font: str = "Rubik"
+    size: float = Field(default=100.0, gt=0.0, le=2000.0)
+    bold: bool = True
+    italic: bool = False
+    color: str = "#FFFFFF"
+    align: Literal["left", "center", "right"] = "center"
+    lineHeight: float = Field(default=1.2, gt=0.0, le=10.0)
+    strokeColor: str = "#000000"
+    strokeWidth: float = Field(default=0.0, ge=0.0, le=200.0)
+    shadowColor: str = "#000000"
+    shadowOpacity: float = Field(default=0.0, ge=0.0, le=1.0)
+    shadowDistance: float = 6.0
+    shadowAngle: float = 135.0
+    backgroundColor: str = "#000000"
+    backgroundOpacity: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class ShapeStyle(BaseModel):
+    """Medidas en píxeles del proyecto."""
+
+    type: Literal["rect", "ellipse", "polygon"] = "rect"
+    width: float = Field(default=400.0, gt=0.0, le=20000.0)
+    height: float = Field(default=240.0, gt=0.0, le=20000.0)
+    rotation: float = 0.0
+    radius: float = 0.0
+    sides: float = 6
+    fill: str = "#3FE0D0"
+    fillOpacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    strokeColor: str = "#FFFFFF"
+    strokeWidth: float = Field(default=0.0, ge=0.0, le=500.0)
 
 
 class GraphicOverlay(BaseModel):
@@ -219,6 +295,19 @@ class GraphicOverlay(BaseModel):
     x: float = 0.0
     y: float = 0.0
     scale: float = Field(default=1.0, gt=0.1, le=3.0)
+    trackId: Optional[str] = None
+    textStyle: Optional[TextStyle] = None
+    shape: Optional[ShapeStyle] = None
+
+
+class SequenceData(BaseModel):
+    """Una secuencia que no está abierta; se anida como el medio con su `sequenceId`."""
+
+    id: str
+    tracks: list[Track] = Field(default_factory=list)
+    clips: list[TimelineClip] = Field(default_factory=list)
+    subtitleCues: list[SubtitleCue] = Field(default_factory=list)
+    overlays: list[GraphicOverlay] = Field(default_factory=list)
 
 
 class TlalneProject(BaseModel):
@@ -233,6 +322,7 @@ class TlalneProject(BaseModel):
     subtitleStyle: SubtitleStyle = Field(default_factory=SubtitleStyle)
     audioMaster: AudioMasterSettings = Field(default_factory=AudioMasterSettings)
     overlays: list[GraphicOverlay] = Field(default_factory=list)
+    sequences: list[SequenceData] = Field(default_factory=list)
 
 
 class InteropExportRequest(BaseModel):
@@ -259,6 +349,7 @@ class ExportRequest(BaseModel):
     fps: Optional[float] = None
     crf: int = Field(default=20, ge=10, le=35)
     burnSubtitles: bool = True
+    format: Literal["mp4", "mov", "gif", "wav", "mp3"] = "mp4"
 
 
 class SubtitleRequest(BaseModel):
@@ -272,6 +363,16 @@ class SubtitleRequest(BaseModel):
     sourceInSec: Optional[float] = Field(default=None, ge=0.0)
     sourceOutSec: Optional[float] = Field(default=None, gt=0.0)
     timelineOffsetSec: float = Field(default=0.0, ge=0.0)
+
+
+class AudioEffectsRequest(BaseModel):
+    """Tramo de un archivo que se procesa con los efectos de audio de un clip."""
+
+    assetId: str
+    sourcePath: str = ""
+    startSec: float = Field(ge=0.0)
+    endSec: float
+    effects: list[EffectEntry]
 
 
 class SilenceDetectRequest(BaseModel):
@@ -298,6 +399,27 @@ class MattingRequest(BaseModel):
     backgroundColor: str = "#0F0912"
     sourceInSec: Optional[float] = Field(default=None, ge=0.0)
     sourceOutSec: Optional[float] = Field(default=None, gt=0.0)
+
+
+class ObjectRegion(BaseModel):
+    """Recuadro en fracciones de la imagen; `add=False` quita lo que encierra."""
+
+    x: float
+    y: float
+    w: float
+    h: float
+    add: bool = True
+
+
+class ObjectMaskRequest(BaseModel):
+    assetId: str
+    regions: list[ObjectRegion] = Field(min_length=1, max_length=32)
+    timeSec: float = Field(default=0.0, ge=0.0)
+    sourceInSec: float = Field(default=0.0, ge=0.0)
+    sourceOutSec: Optional[float] = Field(default=None, gt=0.0)
+    invert: bool = False
+    featherPx: int = Field(default=0, ge=0, le=20)
+    choke: float = Field(default=0.0, ge=-1.0, le=1.0)
 
 
 class MattingPreviewFrameRequest(BaseModel):

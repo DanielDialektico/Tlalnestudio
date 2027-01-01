@@ -67,6 +67,7 @@ def _format_edl_tc(seconds: float, fps: float) -> str:
 def export_otio(project: TlalneProject) -> str:
     fps = float(project.settings.fps or 30.0)
     asset_map = {a.id: a for a in project.assets}
+    nested = {a.id for a in project.assets if a.sequenceId}  # aún no se intercambian
     otio_tracks: list[dict] = []
 
     for track in project.tracks:
@@ -74,7 +75,7 @@ def export_otio(project: TlalneProject) -> str:
             continue
         kind_label = "Video" if track.kind == "video" else "Audio"
         clips = sorted(
-            [c for c in project.clips if c.trackId == track.id],
+            [c for c in project.clips if c.trackId == track.id and not c.adjustment and c.assetId not in nested],
             key=lambda c: c.startSec,
         )
         children: list[dict] = []
@@ -292,6 +293,7 @@ def _pretty_xml(elem: ET.Element) -> str:
 def export_fcp7_xml(project: TlalneProject) -> str:
     fps = int(round(project.settings.fps or 30))
     asset_map = {a.id: a for a in project.assets}
+    nested = {a.id for a in project.assets if a.sequenceId}  # aún no se intercambian
     total_sec = max((c.startSec + c.durationSec for c in project.clips), default=1.0)
     total_frames = int(round(total_sec * fps))
 
@@ -321,7 +323,7 @@ def export_fcp7_xml(project: TlalneProject) -> str:
             continue
         parent = video_el if track.kind == "video" else audio_el
         tr_el = ET.SubElement(parent, "track")
-        clips = sorted([c for c in project.clips if c.trackId == track.id], key=lambda c: c.startSec)
+        clips = sorted([c for c in project.clips if c.trackId == track.id and not c.adjustment and c.assetId not in nested], key=lambda c: c.startSec)
         for clip in clips:
             asset = asset_map.get(clip.assetId)
             ci = ET.SubElement(tr_el, "clipitem", {"id": clip.id})
@@ -358,6 +360,29 @@ def export_fcp7_xml(project: TlalneProject) -> str:
     return _pretty_xml(xmeml)
 
 
+def _xml_rate(el: ET.Element, fallback: float) -> float:
+    """Fotogramas por segundo reales de un <rate>: con ntsc=TRUE, timebase 30 son 29.97 fps."""
+    timebase = float(el.findtext("./rate/timebase") or 0.0)
+    if timebase <= 0:
+        return fallback
+    is_ntsc = (el.findtext("./rate/ntsc") or "").strip().upper() == "TRUE"
+    return timebase * 1000.0 / 1001.0 if is_ntsc else timebase
+
+
+def _xml_transition_cut(tr: ET.Element) -> tuple[float, float, float]:
+    """Devuelve (inicio, corte, fin) de un <transitionitem> en fotogramas de la secuencia."""
+    start = float(tr.findtext("start") or 0.0)
+    end = float(tr.findtext("end") or 0.0)
+    alignment = (tr.findtext("alignment") or "center").strip().lower()
+    if alignment.startswith("start"):
+        cut = start
+    elif alignment.startswith("end"):
+        cut = end
+    else:
+        cut = (start + end) / 2.0
+    return start, cut, end
+
+
 def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML") -> TlalneProject:
     root = ET.fromstring(xml_text)
     seq = root.find(".//sequence")
@@ -365,7 +390,7 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
         raise ValueError("El XML no contiene un nodo <sequence> válido (FCP7 / Premiere Pro XML).")
 
     seq_name = seq.findtext("name") or fallback_name
-    fps = float(seq.findtext("./rate/timebase") or 30.0)
+    fps = _xml_rate(seq, 30.0)
     width = int(seq.findtext(".//media/video/format/samplecharacteristics/width") or 1920)
     height = int(seq.findtext(".//media/video/format/samplecharacteristics/height") or 1080)
 
@@ -378,7 +403,7 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
         fname = f_el.findtext("name")
         fdur = f_el.findtext("duration")
         if purl or fname:
-            dur_sec = (float(fdur) / fps) if fdur else 0.0
+            dur_sec = (float(fdur) / _xml_rate(f_el, fps)) if fdur else 0.0
             files_meta[fid] = (fname or Path(_file_url_to_path(purl or "")).name or fid, _file_url_to_path(purl or ""), dur_sec)
 
     tracks: list[Track] = []
@@ -395,28 +420,52 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
             tid = f"{'v' if media_kind == 'video' else 'a'}{idx}"
             tracks.append(Track(id=tid, name=tid.upper(), kind=media_kind, order=order_base + idx - 1))  # type: ignore[arg-type]
 
-            for ci in tr_el.findall("./clipitem"):
+            items = [el for el in tr_el if el.tag in ("clipitem", "transitionitem")]
+            for pos, ci in enumerate(items):
+                if ci.tag != "clipitem":
+                    continue
                 c_name = ci.findtext("name") or "clip"
-                c_fps = float(ci.findtext("./rate/timebase") or fps)
+                # start/end van en fotogramas de la secuencia; in/out, en los del propio clip
+                c_fps = _xml_rate(ci, fps)
                 start_f = float(ci.findtext("start") or 0.0)
                 end_f = float(ci.findtext("end") or 0.0)
-                in_f = float(ci.findtext("in") or 0.0)
-                out_f = float(ci.findtext("out") or 0.0)
-                dur_f = max(1.0, (end_f - start_f) if end_f > start_f else float(ci.findtext("duration") or c_fps))
+                in_sec = max(0.0, float(ci.findtext("in") or 0.0) / c_fps)
+                out_sec = max(0.0, float(ci.findtext("out") or 0.0) / c_fps)
+
+                # -1 indica que ese borde está bajo una transición: el tiempo real es su punto
+                # de corte, y el in/out incluye el material extra que cubre la transición.
+                prev_el = items[pos - 1] if pos > 0 else None
+                next_el = items[pos + 1] if pos + 1 < len(items) else None
+                if start_f < 0 and prev_el is not None and prev_el.tag == "transitionitem":
+                    t_start, start_f, _ = _xml_transition_cut(prev_el)
+                    in_sec += (start_f - t_start) / fps
+                if end_f < 0 and next_el is not None and next_el.tag == "transitionitem":
+                    _, end_f, t_end = _xml_transition_cut(next_el)
+                    out_sec -= (t_end - end_f) / fps
+                if start_f < 0:
+                    start_f = max(0.0, end_f - (out_sec - in_sec) * fps)
+
+                if end_f > start_f:
+                    dur_sec = (end_f - start_f) / fps
+                elif out_sec > in_sec:
+                    dur_sec = out_sec - in_sec
+                else:
+                    dur_sec = float(ci.findtext("duration") or c_fps) / c_fps
+                dur_sec = max(1.0 / fps, dur_sec)
 
                 f_ref = ci.find("./file")
                 fid = f_ref.attrib.get("id") if f_ref is not None else f"auto_{c_name}"
                 if fid not in assets_by_fid:
-                    fname, fpath, fdur = files_meta.get(fid, (c_name, c_name, (out_f or dur_f) / c_fps))
+                    fname, fpath, fdur = files_meta.get(fid, (c_name, c_name, out_sec or dur_sec))
                     assets_by_fid[fid] = MediaAsset(
                         id=f"xml_{uuid.uuid4().hex[:8]}",
                         name=fname,
                         kind="audio" if media_kind == "audio" else "video",
                         sourcePath=fpath,
-                        durationSec=round(max(fdur, (in_f + dur_f) / c_fps), 3),
+                        durationSec=round(max(fdur, in_sec + dur_sec), 3),
                         width=None if media_kind == "audio" else width,
                         height=None if media_kind == "audio" else height,
-                        fps=None if media_kind == "audio" else c_fps,
+                        fps=None if media_kind == "audio" else round(c_fps, 3),
                         hasVideo=media_kind == "video",
                         hasAudio=media_kind == "audio",
                     )
@@ -428,10 +477,10 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
                         trackId=tid,
                         kind="audio" if media_kind == "audio" else "video",
                         name=c_name,
-                        startSec=round(start_f / c_fps, 3),
-                        durationSec=round(dur_f / c_fps, 3),
-                        sourceInSec=round(in_f / c_fps, 3),
-                        sourceOutSec=round((out_f if out_f > in_f else in_f + dur_f) / c_fps, 3),
+                        startSec=round(start_f / fps, 3),
+                        durationSec=round(dur_sec, 3),
+                        sourceInSec=round(in_sec, 3),
+                        sourceOutSec=round(out_sec if out_sec > in_sec else in_sec + dur_sec, 3),
                     )
                 )
 
@@ -442,7 +491,7 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
         schemaVersion="1.3.0",
         id=f"proj_{uuid.uuid4().hex[:8]}",
         name=seq_name,
-        settings=ProjectSettings(width=width, height=height, fps=fps, sampleRate=48000),
+        settings=ProjectSettings(width=width, height=height, fps=round(fps, 3), sampleRate=48000),
         assets=list(assets_by_fid.values()),
         tracks=tracks,
         clips=clips,
@@ -454,6 +503,7 @@ def import_fcp7_xml(xml_text: str, fallback_name: str = "Secuencia Premiere XML"
 def export_edl(project: TlalneProject) -> str:
     fps = float(project.settings.fps or 30.0)
     asset_map = {a.id: a for a in project.assets}
+    nested = {a.id for a in project.assets if a.sequenceId}  # aún no se intercambian
     track_map = {t.id: t for t in project.tracks}
     lines = [
         f"TITLE: {project.name}",
@@ -462,7 +512,7 @@ def export_edl(project: TlalneProject) -> str:
     ]
 
     ordered = sorted(
-        [c for c in project.clips if track_map.get(c.trackId) and track_map[c.trackId].kind in ("video", "audio")],
+        [c for c in project.clips if not c.adjustment and c.assetId not in nested and track_map.get(c.trackId) and track_map[c.trackId].kind in ("video", "audio")],
         key=lambda c: (c.startSec, 0 if c.kind != "audio" else 1),
     )
 
@@ -482,6 +532,37 @@ def export_edl(project: TlalneProject) -> str:
 
 
 # --- 4. Adobe Premiere Pro (.prproj — gzipped XML <PremiereData>) ---
+
+def _prproj_target(el: ET.Element, nodes_by_id: dict[str, ET.Element]) -> ET.Element:
+    """Sigue ObjectRef/ObjectURef; si el nodo no es una referencia, devuelve el propio nodo."""
+    ref = el.attrib.get("ObjectRef") or el.attrib.get("ObjectURef")
+    return nodes_by_id.get(ref, el) if ref else el
+
+
+def _prproj_sequence_tracks(
+    seq: ET.Element, nodes_by_id: dict[str, ET.Element]
+) -> dict[str, list[list[ET.Element]]]:
+    """
+    Clips de una secuencia agrupados por pista, en el orden original:
+    Sequence -> Video/AudioTrackGroup -> Video/AudioClipTrack -> Video/AudioClipTrackItem.
+    Las pistas vacías se conservan; la pista máster y las transiciones se ignoran.
+    """
+    result: dict[str, list[list[ET.Element]]] = {"video": [], "audio": []}
+    for ref in seq.iter():
+        group = _prproj_target(ref, nodes_by_id)
+        for kind, prefix in (("video", "Video"), ("audio", "Audio")):
+            if group.tag != f"{prefix}TrackGroup":
+                continue
+            track_refs = group.findall(".//Tracks/Track")
+            track_refs.sort(key=lambda t: int(t.attrib.get("Index") or 0))
+            for track_ref in track_refs:
+                track = _prproj_target(track_ref, nodes_by_id)
+                if track.tag != f"{prefix}ClipTrack":
+                    continue
+                items = [_prproj_target(i, nodes_by_id) for i in track.findall(".//ClipItems//TrackItem")]
+                result[kind].append([i for i in items if i.tag == f"{prefix}ClipTrackItem"])
+    return result
+
 
 def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro") -> TlalneProject:
     """
@@ -532,24 +613,38 @@ def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro"
         if oid:
             media_id_to_asset[oid] = assets_by_path[fpath]
 
-    # Extraer nombre de secuencia principal
+    # Un proyecto puede tener varias secuencias: se importa solo la que tiene más clips
     seq_el = root.find(".//Sequence")
+    seq_tracks: dict[str, list[list[ET.Element]]] = {"video": [], "audio": []}
+    best_count = 0
+    for candidate in root.findall("./Sequence"):
+        candidate_tracks = _prproj_sequence_tracks(candidate, nodes_by_id)
+        count = sum(len(items) for group in candidate_tracks.values() for items in group)
+        if count > best_count:
+            seq_el, seq_tracks, best_count = candidate, candidate_tracks, count
+    if best_count == 0:
+        # Sin información de pistas legible: todos los clips a V1/A1, con V2/A2 vacías
+        seq_tracks = {
+            "video": [root.findall(".//VideoClipTrackItem"), []],
+            "audio": [root.findall(".//AudioClipTrackItem"), []],
+        }
     seq_name = (seq_el.findtext("Name") if seq_el is not None else None) or fallback_name
 
-    # Extraer clips de pista (<VideoClipTrackItem> y <AudioClipTrackItem>)
+    # Extraer clips de cada pista (<VideoClipTrackItem> y <AudioClipTrackItem>)
     clips: list[TimelineClip] = []
-    for tag, track_id, kind in (
-        ("VideoClipTrackItem", "v1", "video"),
-        ("AudioClipTrackItem", "a1", "audio"),
+    for track_id, kind, items in (
+        (f"{kind[0]}{idx}", kind, items)
+        for kind, group in seq_tracks.items()
+        for idx, items in enumerate(group, start=1)
     ):
-        for item in root.findall(f".//{tag}"):
+        for item in items:
             ti_node = item.find(".//TrackItem")
             ti = ti_node if ti_node is not None else item
             start_ticks = float(ti.findtext("Start") or 0.0)
             end_ticks = float(ti.findtext("End") or 0.0)
             start_sec = round(start_ticks / PREMIERE_TICKS_PER_SECOND, 3)
             end_sec = round(end_ticks / PREMIERE_TICKS_PER_SECOND, 3)
-            dur_sec = round(max(0.1, end_sec - start_sec), 3) if end_sec > start_sec else 2.0
+            dur_sec = round(end_sec - start_sec, 3) if end_sec > start_sec else 2.0
 
             # Resolver cadena real de Premiere Pro 2027: TrackItem -> SubClip(ObjectRef) -> Clip(ObjectRef) -> Source -> Media(ObjectURef)
             subclip_node = item.find(".//SubClip")
@@ -623,12 +718,12 @@ def import_prproj(raw_bytes: bytes, fallback_name: str = "Proyecto Premiere Pro"
                 )
             )
 
+    n_video = max(1, len(seq_tracks["video"]))
+    n_audio = max(1, len(seq_tracks["audio"]))
     tracks = [
-        Track(id="v2", name="V2", kind="video", order=2),
-        Track(id="v1", name="V1", kind="video", order=1),
+        *(Track(id=f"v{n}", name=f"V{n}", kind="video", order=n) for n in range(n_video, 0, -1)),
         Track(id="s1", name="S1", kind="subtitle", order=1),
-        Track(id="a1", name="A1", kind="audio", order=1),
-        Track(id="a2", name="A2", kind="audio", order=2),
+        *(Track(id=f"a{n}", name=f"A{n}", kind="audio", order=n) for n in range(1, n_audio + 1)),
     ]
 
     return TlalneProject(

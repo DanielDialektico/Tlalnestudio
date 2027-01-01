@@ -1,398 +1,84 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { applyLutToImageData, parseCubeLut, type CubeLutData } from '../engine/cubeLut';
-import { evaluateClipStateAtTime } from '../engine/keyframes';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { setMasterGain } from '../engine/audioEngine';
+import { evaluateClipStateAtTime, isUniformScale } from '../engine/keyframes';
+import {
+  angleBetween,
+  mediaSizeInFrame,
+  movePose,
+  poseContains,
+  scaleByHandle,
+  type Point,
+  type Size, moveAnchor, poseCenter } from '../engine/monitorTransform';
+import { sequenceRange } from '../engine/sequence';
+import { ShapeOverlay } from './ShapeOverlay';
+import { TextOverlay } from './TextOverlay';
+import { computeOverlayLayout } from '../engine/overlayLayout';
+import { characterUrl, drawProgram, drawSubtitles, loadGraphics, visibleClips, visibleLayers } from '../engine/programFrame';
+import { activeCues } from '../engine/subtitleLayout';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
-import { fetchLutContent, resolveWorkerUrl } from '../services/workerClient';
-import { formatTimecode, type GraphicOverlay, type SafeGuideMode, type TimelineClip } from '../types/project';
+import { DEFAULT_SHAPE, formatTimecode, type GraphicOverlay, type ShapeStyle, type SafeGuideMode, type TimelineClip } from '../types/project';
+import { programLayers, SequenceAudio, SubtitleLayer, computeSourceTime, heldPlayhead } from './MonitorLayers';
+import { runCommand, useCommands } from '../services/commandBus';
+import { ObjectMaskTool } from './ObjectMaskTool';
+import { MaskBox } from './MaskBox';
+import { effectValues, removeEffect, removeMask, setEffectParams } from '../engine/effects/stack';
+import type { MaskParams } from '../engine/maskShape';
+import { MonitorTransformBox, type HandleMode } from './MonitorTransformBox';
 
-const lutCache = new Map<string, CubeLutData | null>();
-
-function useLoadedLut(lutId: string | null | undefined): CubeLutData | null {
-  const [lut, setLut] = useState<CubeLutData | null>(() => (lutId ? lutCache.get(lutId) ?? null : null));
-
-  useEffect(() => {
-    if (!lutId) {
-      setLut(null);
-      return;
-    }
-    if (lutCache.has(lutId)) {
-      setLut(lutCache.get(lutId) ?? null);
-      return;
-    }
-    let cancelled = false;
-    void fetchLutContent(lutId).then((txt) => {
-      const parsed = txt ? parseCubeLut(txt) : null;
-      lutCache.set(lutId, parsed);
-      if (!cancelled) setLut(parsed);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [lutId]);
-
-  return lut;
-}
-
-function applyCanvasPixelArtAndLut(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  pixelArtEnabled: boolean,
-  colorLevels: number,
-  lut: CubeLutData | null,
-  lutIntensity: number
-) {
-  if (!pixelArtEnabled && !lut) return;
-  const img = ctx.getImageData(0, 0, w, h);
-  if (lut) {
-    applyLutToImageData(img, lut, lutIntensity);
-  }
-  if (pixelArtEnabled) {
-    const levels = Math.max(4, Math.min(32, colorLevels));
-    const step = 255 / (levels - 1);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      d[i] = Math.round(d[i] / step) * step;
-      d[i + 1] = Math.round(d[i + 1] / step) * step;
-      d[i + 2] = Math.round(d[i + 2] / step) * step;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-}
-
-function computeClipPresentation(clip: TimelineClip, playheadSec: number) {
-  const localTime = Math.max(0, playheadSec - clip.startSec);
-  const state = evaluateClipStateAtTime(clip, localTime);
-  const fx = clip.effects;
-  const col = clip.color;
-
-  let tx = state.x;
-  let ty = state.y;
-  let scale = state.scale;
-  let opacity = state.opacity;
-  let clipPath: string | undefined;
-  let extraBlur = 0;
-
-  const tin = clip.transitionIn;
-  if (tin && tin.type !== 'none' && state.inProgress < 1) {
-    const p = state.inProgress;
-    if (tin.type === 'cross-dissolve' || tin.type === 'dip-to-black') opacity *= p;
-    else if (tin.type === 'slide-left') tx += (1 - p) * 640;
-    else if (tin.type === 'wipe-left') clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
-    else if (tin.type === 'wipe-right') clipPath = `inset(0 0 0 ${(1 - p) * 100}%)`;
-    else if (tin.type === 'zoom-in') {
-      scale *= 0.65 + 0.35 * p;
-      opacity *= p;
-    } else if (tin.type === 'pixelize') {
-      extraBlur += (1 - p) * 8;
-      opacity *= Math.min(1, p * 1.4);
-    } else if (tin.type === 'glitch') {
-      tx += Math.sin(p * 40) * (1 - p) * 28;
-      opacity *= Math.min(1, p * 1.6);
-    }
-  }
-
-  const tout = clip.transitionOut;
-  if (tout && tout.type !== 'none' && state.outProgress < 1) {
-    const p = state.outProgress;
-    if (tout.type === 'cross-dissolve' || tout.type === 'dip-to-black') opacity *= p;
-    else if (tout.type === 'slide-left') tx -= (1 - p) * 640;
-    else if (tout.type === 'wipe-left') clipPath = `inset(0 0 0 ${(1 - p) * 100}%)`;
-    else if (tout.type === 'wipe-right') clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
-    else if (tout.type === 'zoom-in') {
-      scale *= 1 + (1 - p) * 0.25;
-      opacity *= p;
-    } else if (tout.type === 'pixelize') {
-      extraBlur += (1 - p) * 8;
-      opacity *= Math.min(1, p * 1.4);
-    } else if (tout.type === 'glitch') {
-      tx -= Math.sin(p * 40) * (1 - p) * 28;
-      opacity *= Math.min(1, p * 1.6);
-    }
-  }
-
-  const crop = fx?.crop;
-  if (!clipPath && crop && (crop.top > 0 || crop.right > 0 || crop.bottom > 0 || crop.left > 0)) {
-    clipPath = `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`;
-  }
-
-  const hueShift = (col?.temperature ?? 0) * 18 + (col?.tint ?? 0) * 16;
-  const totalBlur = (fx?.blurPx ?? 0) + extraBlur;
-  const contrastAdj = (col?.contrast ?? 1) + (fx?.sharpen ?? 0) * 0.14;
-  const brightnessAdj = 1 + (col?.exposure ?? 0) + ((col?.highlights ?? 0) + (col?.shadows ?? 0)) * 0.12;
-  const filterParts = [
-    `brightness(${brightnessAdj.toFixed(3)})`,
-    `contrast(${contrastAdj.toFixed(3)})`,
-    `saturate(${(col?.saturation ?? 1).toFixed(3)})`,
-  ];
-  if (Math.abs(hueShift) > 0.5) filterParts.push(`hue-rotate(${hueShift.toFixed(1)}deg)`);
-  if (totalBlur > 0.2) filterParts.push(`blur(${totalBlur.toFixed(1)}px)`);
-  if ((fx?.chromaticAberration ?? 0) > 0.5) {
-    filterParts.push(`drop-shadow(${fx.chromaticAberration * 0.5}px 0 0 rgba(255,0,60,0.45))`);
-  }
-
-  const style: CSSProperties = {
-    opacity,
-    filter: filterParts.join(' '),
-    transform: `translate(${tx}px, ${ty}px) scale(${scale}) rotate(${state.rotation}deg)`,
-    mixBlendMode: (fx?.blendMode ?? 'normal') as CSSProperties['mixBlendMode'],
-    clipPath,
-  };
-
-  return { style, state };
-}
-
-function computeSourceTime(clip: TimelineClip, playheadSec: number): number {
-  if (clip.freezeFrameSec !== null && clip.freezeFrameSec !== undefined) return clip.freezeFrameSec;
-  const localElapsed = Math.max(0, playheadSec - clip.startSec) * clip.speed;
-  if (clip.reversed) return Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed);
-  return clip.sourceInSec + localElapsed;
-}
-
-function ImageLayer({ clip, src, playheadSec }: { clip: TimelineClip; src: string; playheadSec: number }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lut = useLoadedLut(clip.color?.lutId);
-  const isPixelArt = Boolean(clip.effects?.pixelArt?.enabled);
-  const needsCanvas = isPixelArt || lut !== null;
-  const { style } = computeClipPresentation(clip, playheadSec);
+function OverlayCard({ overlay, frameW, frameH, selected, onPointerDown }: {
+  overlay: GraphicOverlay;
+  frameW: number;
+  frameH: number;
+  selected: boolean;
+  onPointerDown: (e: ReactPointerEvent<SVGSVGElement>) => void;
+}) {
+  const [aspect, setAspect] = useState<number | null>(null);
+  const src = characterUrl(overlay);
 
   useEffect(() => {
-    if (!needsCanvas) return;
+    setAspect(null);
+    if (!src) return;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const targetW = isPixelArt ? Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth)) : Math.min(720, img.naturalWidth || 640);
-      const aspect = (img.naturalHeight || 360) / (img.naturalWidth || 640);
-      const targetH = Math.max(68, Math.round(targetW * aspect));
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      ctx.imageSmoothingEnabled = !isPixelArt;
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      applyCanvasPixelArtAndLut(ctx, targetW, targetH, isPixelArt, clip.effects.pixelArt.colorLevels, lut, clip.color?.lutIntensity ?? 1);
-    };
+    img.onload = () => setAspect(img.naturalWidth / img.naturalHeight);
     img.src = src;
-  }, [needsCanvas, src, isPixelArt, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels, lut, clip.color?.lutIntensity]);
+    return () => {
+      img.onload = null;
+    };
+  }, [src]);
 
-  if (needsCanvas) {
-    return <canvas ref={canvasRef} className={`tl-monitor-layer ${isPixelArt ? 'dk-pixel-icon' : ''}`} style={style} />;
-  }
-  return <img src={src} alt={clip.name} className="tl-monitor-layer" style={style} />;
-}
-
-function VideoLayer({ clip, src, playheadSec, isPlaying, playbackRate }: {
-  clip: TimelineClip;
-  src: string;
-  playheadSec: number;
-  isPlaying: boolean;
-  playbackRate: number;
-}) {
-  const ref = useRef<HTMLVideoElement | null>(null);
-  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lut = useLoadedLut(clip.color?.lutId);
-  const sourceTime = computeSourceTime(clip, playheadSec);
-  const isPixelArt = Boolean(clip.effects?.pixelArt?.enabled);
-  const needsCanvas = isPixelArt || lut !== null;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (clip.freezeFrameSec !== null || clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.14) {
-      try {
-        el.currentTime = Math.max(0, sourceTime);
-      } catch {
-        // Ignore seek before metadata ready
-      }
-    }
-    el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-    if (isPlaying && playbackRate > 0 && !clip.reversed && clip.freezeFrameSec === null) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  }, [sourceTime, isPlaying, playbackRate, clip.speed, clip.reversed, clip.freezeFrameSec]);
-
-  useEffect(() => {
-    if (!needsCanvas) return;
-    const el = ref.current;
-    const canvas = fxCanvasRef.current;
-    if (!el || !canvas || el.readyState < 2) return;
-
-    const targetW = isPixelArt ? Math.max(120, Math.min(480, clip.effects.pixelArt.targetWidth)) : Math.min(640, el.videoWidth || 640);
-    const aspect = (el.videoHeight || 360) / (el.videoWidth || 640);
-    const targetH = Math.max(68, Math.round(targetW * aspect));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.imageSmoothingEnabled = !isPixelArt;
-    ctx.drawImage(el, 0, 0, targetW, targetH);
-    applyCanvasPixelArtAndLut(ctx, targetW, targetH, isPixelArt, clip.effects.pixelArt.colorLevels, lut, clip.color?.lutIntensity ?? 1);
-  }, [needsCanvas, isPixelArt, lut, playheadSec, clip.effects?.pixelArt?.targetWidth, clip.effects?.pixelArt?.colorLevels, clip.color?.lutIntensity]);
-
-  const { style } = computeClipPresentation(clip, playheadSec);
-
-  if (needsCanvas) {
-    return (
-      <>
-        <video ref={ref} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
-        <canvas ref={fxCanvasRef} className={`tl-monitor-layer ${isPixelArt ? 'dk-pixel-icon' : ''}`} style={style} />
-      </>
-    );
-  }
-
-  return <video ref={ref} src={src} muted playsInline className="tl-monitor-layer" style={style} />;
-}
-
-function MattedVideoLayer({ clip, src, alphaSrc, playheadSec, isPlaying, playbackRate }: {
-  clip: TimelineClip;
-  src: string;
-  alphaSrc: string;
-  playheadSec: number;
-  isPlaying: boolean;
-  playbackRate: number;
-}) {
-  const rgbRef = useRef<HTMLVideoElement | null>(null);
-  const alphaRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const offCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const sourceTime = computeSourceTime(clip, playheadSec);
-
-  useEffect(() => {
-    for (const el of [rgbRef.current, alphaRef.current]) {
-      if (!el) continue;
-      if (clip.freezeFrameSec !== null || clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.14) {
-        try {
-          el.currentTime = Math.max(0, sourceTime);
-        } catch {
-          // Ignore seek before ready
-        }
-      }
-      el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-      if (isPlaying && playbackRate > 0 && !clip.reversed && clip.freezeFrameSec === null) {
-        void el.play().catch(() => undefined);
-      } else {
-        el.pause();
-      }
-    }
-  }, [sourceTime, isPlaying, playbackRate, clip.speed, clip.reversed, clip.freezeFrameSec]);
-
-  useEffect(() => {
-    const rgb = rgbRef.current;
-    const alpha = alphaRef.current;
-    const canvas = canvasRef.current;
-    if (!rgb || !alpha || !canvas) return;
-    if (rgb.readyState < 2 || alpha.readyState < 2) return;
-
-    const vw = rgb.videoWidth || 640;
-    const vh = rgb.videoHeight || 360;
-    if (canvas.width !== vw || canvas.height !== vh) {
-      canvas.width = vw;
-      canvas.height = vh;
-    }
-
-    if (!offCanvasRef.current) offCanvasRef.current = document.createElement('canvas');
-    const off = offCanvasRef.current;
-    if (off.width !== vw || off.height !== vh) {
-      off.width = vw;
-      off.height = vh;
-    }
-
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const octx = off.getContext('2d', { willReadFrequently: true });
-    if (!ctx || !octx) return;
-
-    ctx.clearRect(0, 0, vw, vh);
-    if (clip.matting.backgroundMode === 'blur') {
-      ctx.save();
-      ctx.filter = `blur(${Math.max(2, clip.matting.blurStrength)}px)`;
-      ctx.drawImage(rgb, 0, 0, vw, vh);
-      ctx.restore();
-    } else if (clip.matting.backgroundMode === 'color') {
-      ctx.fillStyle = clip.matting.backgroundColor || '#0F0912';
-      ctx.fillRect(0, 0, vw, vh);
-    }
-
-    octx.clearRect(0, 0, vw, vh);
-    octx.drawImage(rgb, 0, 0, vw, vh);
-    const fgImg = octx.getImageData(0, 0, vw, vh);
-
-    octx.clearRect(0, 0, vw, vh);
-    octx.drawImage(alpha, 0, 0, vw, vh);
-    const alImg = octx.getImageData(0, 0, vw, vh);
-
-    const fg = fgImg.data;
-    const al = alImg.data;
-    for (let i = 0; i < fg.length; i += 4) fg[i + 3] = al[i];
-    octx.putImageData(fgImg, 0, 0);
-    ctx.drawImage(off, 0, 0, vw, vh);
-  }, [playheadSec, isPlaying, clip.matting.backgroundMode, clip.matting.blurStrength, clip.matting.backgroundColor]);
-
-  const { style } = computeClipPresentation(clip, playheadSec);
-
+  const l = computeOverlayLayout(overlay, frameW, frameH, src ? aspect : null);
+  const { width: w, height: h, notchWidth: nw, notchHeight: nh } = l;
+  const half = Math.floor(nw / 2);
+  const outline = `M0 0H${w - nw}V${nh}H${w - half}V${nh * 2}H${w}V${h}H0Z`;
   return (
-    <>
-      <video ref={rgbRef} src={src} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
-      <video ref={alphaRef} src={alphaSrc} crossOrigin="anonymous" muted playsInline style={{ display: 'none' }} />
-      <canvas ref={canvasRef} className="tl-monitor-layer" style={style} />
-    </>
+    <svg
+      className={`tl-overlay-card ${selected ? 'selected' : ''}`}
+      style={{ left: l.x, top: l.y }}
+      width={w}
+      height={h}
+      onPointerDown={onPointerDown}
+    >
+      <title>Arrastra para mover esta plantilla en el encuadre</title>
+      <path d={outline} fill={overlay.kind === 'title-card' ? 'rgba(15,9,18,0.94)' : 'rgba(27,18,32,0.925)'} />
+      <rect x={0} y={0} width={l.barWidth} height={h} fill={overlay.accentColor} />
+      <rect x={0} y={h - l.barHeight} width={w} height={l.barHeight} fill={overlay.accentColor} />
+      {src && l.character && (
+        <image href={src} x={l.character.x} y={l.character.y} height={l.character.height} style={{ imageRendering: 'pixelated' }} />
+      )}
+      <text x={l.textX} y={l.titleY} fontSize={l.titleSize} className="tl-overlay-title">
+        {overlay.title.slice(0, 46)}
+      </text>
+      {overlay.subtitle && (
+        <text x={l.textX} y={l.subtitleY} fontSize={l.subtitleSize} className="tl-overlay-sub">
+          {overlay.subtitle.slice(0, 68)}
+        </text>
+      )}
+    </svg>
   );
 }
 
-function AudioLayer({ clip, src, playheadSec, isPlaying, playbackRate, muted, masterVolDb }: {
-  clip: TimelineClip;
-  src: string;
-  playheadSec: number;
-  isPlaying: boolean;
-  playbackRate: number;
-  muted: boolean;
-  masterVolDb: number;
-}) {
-  const ref = useRef<HTMLAudioElement | null>(null);
-  const localElapsed = Math.max(0, playheadSec - clip.startSec);
-  const evalState = evaluateClipStateAtTime(clip, localElapsed);
-  const sourceTime = clip.reversed
-    ? Math.max(clip.sourceInSec, clip.sourceOutSec - localElapsed * clip.speed)
-    : clip.sourceInSec + localElapsed * clip.speed;
-
-  let fadeMult = 1;
-  if (clip.audio.fadeInSec > 0.02 && localElapsed < clip.audio.fadeInSec) {
-    fadeMult *= Math.min(1, localElapsed / clip.audio.fadeInSec);
-  }
-  const rem = clip.durationSec - localElapsed;
-  if (clip.audio.fadeOutSec > 0.02 && rem < clip.audio.fadeOutSec) {
-    fadeMult *= Math.max(0, rem / clip.audio.fadeOutSec);
-  }
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.muted = muted || clip.audio.muted;
-    const totalDb = evalState.volumeDb + masterVolDb;
-    el.volume = Math.min(1, Math.max(0, Math.pow(10, totalDb / 20) * fadeMult));
-    if (clip.reversed || Math.abs(el.currentTime - sourceTime) > 0.18) {
-      try {
-        el.currentTime = Math.max(0, sourceTime);
-      } catch {
-        // Ignore seek before metadata ready
-      }
-    }
-    el.playbackRate = Math.min(4, Math.max(0.25, clip.speed * Math.max(0.25, Math.abs(playbackRate))));
-    if (isPlaying && playbackRate > 0 && !el.muted && !clip.reversed) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  }, [sourceTime, isPlaying, playbackRate, muted, clip.audio.muted, evalState.volumeDb, masterVolDb, fadeMult, clip.speed, clip.reversed]);
-
-  return <audio ref={ref} src={src} preload="auto" />;
-}
+const STAGE_PADDING = 12;
+const SNAP_SCREEN_PX = 8;
 
 export function ProgramMonitor() {
   const project = useEditorStore((s) => s.project);
@@ -408,26 +94,38 @@ export function ProgramMonitor() {
   const setSelectedOverlayId = useEditorStore((s) => s.setSelectedOverlayId);
   const updateOverlay = useEditorStore((s) => s.updateOverlay);
 
-  const [monitorZoom, setMonitorZoom] = useState<'fit' | '50' | '100' | '150'>('fit');
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const setSelectedClipId = useEditorStore((s) => s.setSelectedClipId);
+  const setTransformAtPlayhead = useEditorStore((s) => s.setTransformAtPlayhead);
+  const snapEnabled = useEditorStore((s) => s.snapEnabled);
+  const loopPlayback = useEditorStore((s) => s.loopPlayback);
+  const toggleLoop = useEditorStore((s) => s.toggleLoop);
+  const addMarker = useEditorStore((s) => s.addMarker);
+  const setSequenceRange = useEditorStore((s) => s.setSequenceRange);
+  const tool = useEditorStore((s) => s.tool);
+  const setTool = useEditorStore((s) => s.setTool);
+  const addOverlayFromTemplate = useEditorStore((s) => s.addOverlayFromTemplate);
+
+  // Clip con tiradores a la vista: se activa al hacer clic o doble clic en el monitor.
+  const [directClipId, setDirectClipId] = useState<string | null>(null);
+  const [guides, setGuides] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [monitorZoom, setMonitorZoom] = useState('fit');
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const previewScale = useEditorStore((s) => s.previewScale);
+  const setPreviewScale = useEditorStore((s) => s.setPreviewScale);
   const stageFrameRef = useRef<HTMLDivElement | null>(null);
   const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
 
-  const exportProgramSnapshot = () => {
-    const frame = stageFrameRef.current;
-    if (!frame) return;
-    const vid = frame.querySelector('video') as HTMLVideoElement | null;
-    const cvs = frame.querySelector('canvas') as HTMLCanvasElement | null;
-    const img = frame.querySelector('img.tl-monitor-layer') as HTMLImageElement | null;
+  const exportProgramSnapshot = async () => {
     const out = document.createElement('canvas');
     out.width = project.settings.width;
     out.height = project.settings.height;
     const ctx = out.getContext('2d');
     if (!ctx) return;
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, out.width, out.height);
-    if (cvs && cvs.width > 0) ctx.drawImage(cvs, 0, 0, out.width, out.height);
-    else if (vid && vid.videoWidth > 0) ctx.drawImage(vid, 0, 0, out.width, out.height);
-    else if (img && img.naturalWidth > 0) ctx.drawImage(img, 0, 0, out.width, out.height);
+    await loadGraphics(project);
+    drawProgram(ctx, project, playheadSec);
+    drawSubtitles(ctx, project, playheadSec);
     const a = document.createElement('a');
     a.href = out.toDataURL('image/png');
     a.download = `${project.name.replace(/[^a-z0-9-_]+/gi, '_')}_${Math.round(playheadSec * 10)}.png`;
@@ -435,11 +133,25 @@ export function ProgramMonitor() {
     setStatusMessage('Fotograma PNG exportado desde Monitor de Programa.');
   };
 
-  const duration = useMemo(() => {
-    const base = getProjectDuration(project.clips, project.subtitleCues);
-    const maxOv = (project.overlays ?? []).reduce((m, o) => Math.max(m, o.startSec + o.durationSec), 0);
-    return Math.max(base, maxOv);
-  }, [project.clips, project.subtitleCues, project.overlays]);
+  const duration = useMemo(
+    () => getProjectDuration(project.clips, project.subtitleCues, project.overlays),
+    [project.clips, project.subtitleCues, project.overlays]
+  );
+
+  // El lienzo mide lo mismo que el proyecto y se reduce al tamaño del monitor.
+  const [stage, setStage] = useState<Size>({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setStage({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const frame: Size = { width: project.settings.width, height: project.settings.height };
+  const canvasScale =
+    Math.max(1, Math.min((stage.width - STAGE_PADDING * 2) / frame.width, (stage.height - STAGE_PADDING * 2) / frame.height) * 1e4) / 1e4;
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -450,8 +162,14 @@ export function ProgramMonitor() {
       const dt = (now - last) / 1000;
       last = now;
       const st = useEditorStore.getState();
-      const maxDur = Math.max(getProjectDuration(st.project.clips, st.project.subtitleCues), 1);
-      const next = st.playheadSec + dt * st.playbackRate;
+      const maxDur = Math.max(getProjectDuration(st.project.clips, st.project.subtitleCues, st.project.overlays), 1);
+      let next = st.playheadSec + dt * st.playbackRate;
+      if (st.loopPlayback) {
+        // En bucle se repite el rango marcado, o toda la secuencia si no hay rango.
+        const { inSec, outSec } = sequenceRange(st.project, maxDur) ?? { inSec: 0, outSec: maxDur };
+        if (st.playbackRate > 0 && next >= outSec) next = inSec;
+        else if (st.playbackRate < 0 && next <= inSec) next = outSec - 0.001;
+      }
       if (next >= maxDur && st.playbackRate > 0) {
         st.setPlayheadSec(maxDur);
         st.setIsPlaying(false);
@@ -472,61 +190,47 @@ export function ProgramMonitor() {
 
   const trackMap = useMemo(() => new Map(project.tracks.map((t) => [t.id, t])), [project.tracks]);
   const assetMap = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
-  const anySolo = project.tracks.some((t) => t.kind === 'audio' && t.solo);
 
-  const activeVideoClips = project.clips
-    .filter((c) => {
-      const t = trackMap.get(c.trackId);
-      return t && t.kind === 'video' && t.visible && playheadSec >= c.startSec && playheadSec < c.startSec + c.durationSec;
-    })
-    .sort((a, b) => (trackMap.get(a.trackId)?.order ?? 0) - (trackMap.get(b.trackId)?.order ?? 0));
+  const activeVideoClips = visibleClips(project, playheadSec);
 
-  const activeAudioClips = project.clips.filter((c) => {
-    const t = trackMap.get(c.trackId);
-    if (!t || t.kind !== 'audio') return false;
-    return playheadSec >= c.startSec && playheadSec < c.startSec + c.durationSec;
-  });
+  const layers = visibleLayers(project, playheadSec);
+  const activeSubtitles = activeCues(project.subtitleCues, playheadSec);
+  const masterDb = project.audioMaster?.volumeDb ?? 0;
+  useEffect(() => setMasterGain(masterDb), [masterDb, isPlaying]);
 
-  const maxVignette = activeVideoClips.reduce((m, c) => Math.max(m, c.effects?.vignette ?? 0), 0);
-  const activeOverlays = (project.overlays ?? []).filter(
-    (o) => playheadSec >= o.startSec && playheadSec <= o.startSec + o.durationSec
-  );
-  const activeSubtitle = project.subtitleCues.find((s) => playheadSec >= s.startSec && playheadSec <= s.endSec);
-  const subStyle = project.subtitleStyle;
-  const aspectRatio = `${project.settings.width} / ${project.settings.height}`;
-
-  const zoomScale = monitorZoom === 'fit' ? 1 : Number(monitorZoom) / 100;
+  const zoomScale = monitorZoom === 'fit' ? 1 : Number(monitorZoom) / 100 / canvasScale;
   const frameStyle: CSSProperties = {
-    aspectRatio,
-    height: project.settings.height > project.settings.width ? '100%' : 'auto',
-    width: project.settings.height > project.settings.width ? 'auto' : '100%',
-    transform: zoomScale !== 1 ? `scale(${zoomScale})` : undefined,
+    width: frame.width * canvasScale,
+    height: frame.height * canvasScale,
+    flex: 'none',
+    transform: zoomScale !== 1 || pan.x || pan.y ? `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})` : undefined,
     transformOrigin: 'center center',
   };
-
-  const subtitlePosStyle =
-    subStyle.position === 'top'
-      ? { top: '8%', bottom: 'auto' }
-      : subStyle.position === 'center'
-      ? { top: '44%', bottom: 'auto' }
-      : { bottom: '9%', top: 'auto' };
 
   const stepFrame = (dir: number) => {
     const step = 1 / (project.settings.fps || 30);
     setPlayheadSec(Math.max(0, playheadSec + dir * step));
   };
 
-  const startOverlayDrag = (e: ReactPointerEvent<HTMLDivElement>, ov: GraphicOverlay) => {
+  const startOverlayDrag = (e: ReactPointerEvent<SVGElement>, ov: GraphicOverlay) => {
+    // Con una herramienta de dibujo o texto, el clic crea algo nuevo encima.
+    if (tool !== 'select') return;
     e.stopPropagation();
+    if (trackMap.get(ov.trackId ?? '')?.locked) {
+      setSelectedOverlayId(ov.id);
+      return;
+    }
     setSelectedOverlayId(ov.id);
     const sx = e.clientX;
     const sy = e.clientY;
     const origX = ov.x;
     const origY = ov.y;
 
+    const pxPerScreenPx = 1 / (canvasScale * zoomScale);
+
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - sx) * 2.2;
-      const dy = (ev.clientY - sy) * 2.2;
+      const dx = (ev.clientX - sx) * pxPerScreenPx;
+      const dy = (ev.clientY - sy) * pxPerScreenPx;
       updateOverlay(ov.id, { x: Math.round(origX + dx), y: Math.round(origY + dy) });
     };
     const onUp = () => {
@@ -537,24 +241,251 @@ export function ProgramMonitor() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const monitorRef = useRef<HTMLElement | null>(null);
+  useCommands({
+    'program.fullscreen': () => {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void monitorRef.current?.requestFullscreen().catch(() => undefined);
+    },
+  });
+
+  // --- Manipulación directa: mover, escalar y girar el clip sobre la imagen
+  const pxScale = canvasScale * zoomScale;
+  const toStage = (p: Point): Point => ({
+    x: stage.width / 2 + pan.x + (p.x - frame.width / 2) * pxScale,
+    y: stage.height / 2 + pan.y + (p.y - frame.height / 2) * pxScale,
+  });
+  const fromClient = (e: { clientX: number; clientY: number }): Point => {
+    const rect = stageRef.current!.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left - stage.width / 2 - pan.x) / pxScale + frame.width / 2,
+      y: (e.clientY - rect.top - stage.height / 2 - pan.y) / pxScale + frame.height / 2,
+    };
+  };
+  const poseOf = (clip: TimelineClip) => evaluateClipStateAtTime(clip, Math.max(0, playheadSec - clip.startSec));
+  const mediaOf = (clip: TimelineClip) => mediaSizeInFrame(assetMap.get(clip.assetId), frame);
+  const directClip =
+    !isPlaying && tool !== 'hand' && tool !== 'object-mask' && directClipId === selectedClipId
+      ? activeVideoClips.find((c) => c.id === directClipId) ?? null
+      : null;
+
+  // No aplicar el recorte por accidente a otra pista si el clip elegido está fuera del cabezal.
+  const targetId = project.clips.find((c) => c.id === selectedClipId && c.kind === 'audio')?.linkedClipId ?? selectedClipId;
+  const candidates = activeVideoClips.filter((c) => !c.adjustment && !assetMap.get(c.assetId)?.sequenceId);
+  const objectClip = tool === 'object-mask' && !isPlaying
+    ? (targetId ? candidates.find((c) => c.id === targetId) : candidates.at(-1)) : null;
+
+  const activeMask = useEditorStore((s) => s.activeMask);
+  const setActiveMask = useEditorStore((s) => s.setActiveMask);
+  const editEffects = useEditorStore((s) => s.editEffects);
+  const maskClip = !isPlaying && activeMask?.clipId === selectedClipId ? activeVideoClips.find((c) => c.id === activeMask?.clipId) ?? null : null;
+  const maskEntry = maskClip?.effectStack?.find((e) => e.id === activeMask?.effectId && e.params.maskShape) ?? null;
+
+  const dragClip = (
+    e: { clientX: number; clientY: number },
+    clip: TimelineClip,
+    change: (from: Point, to: Point, ev: PointerEvent) => Parameters<typeof setTransformAtPlayhead>[1],
+    onClick?: () => void
+  ) => {
+    const before = useEditorStore.getState();
+    const from = fromClient(e);
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
+      moved = true;
+      setTransformAtPlayhead(clip.id, change(from, fromClient(ev), ev));
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('keydown', onKey, true);
+      setGuides({ x: null, y: null });
+    };
+    const onUp = () => {
+      stop();
+      if (!moved) onClick?.();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      stop();
+      if (moved) useEditorStore.setState({ project: before.project, past: before.past, future: before.future, gesture: 'idle' });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('keydown', onKey, true);
+  };
+
+  const onHandleDown = (e: ReactPointerEvent<SVGElement>, mode: HandleMode) => {
+    if (e.button !== 0 || !directClip) return;
+    e.stopPropagation();
+    const pose = poseOf(directClip);
+    if (mode === 'anchor') {
+      dragClip(e, directClip, (from, to) => {
+        const c = poseCenter(pose, frame);
+        return moveAnchor(pose, frame, { x: c.x + to.x - from.x, y: c.y + to.y - from.y });
+      });
+      return;
+    }
+    if (mode !== 'rotate') {
+      // `poseOf` siempre trae alto propio: la escala es uniforme si el clip no lo tiene.
+      const uniform = isUniformScale(directClip);
+      const axis = mode === 'scale-x' ? 'x' : mode === 'scale-y' ? 'y' : null;
+      dragClip(e, directClip, (from, to) => scaleByHandle(uniform ? { ...pose, scaleY: null } : pose, frame, from, to, axis));
+      return;
+    }
+    // Se suma el giro de cada movimiento para poder dar más de media vuelta.
+    let last: Point | null = null;
+    let turned = 0;
+    dragClip(e, directClip, (from, to, ev) => {
+      turned += angleBetween(pose, frame, last ?? from, to);
+      last = to;
+      const angle = pose.rotation + turned;
+      return { rotation: ev.shiftKey ? Math.round(angle / 45) * 45 : Math.round(angle * 10) / 10 };
+    });
+  };
+
+  /** Se dibuja arrastrando de esquina a esquina; con Mayús queda pareja. */
+  const drawShape = (e: ReactPointerEvent<HTMLDivElement>, type: ShapeStyle['type']) => {
+    const from = fromClient(e);
+    let id: string | null = null;
+    const onMove = (ev: PointerEvent) => {
+      if (!id && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      if (!id) {
+        addOverlayFromTemplate('shape');
+        id = useEditorStore.getState().selectedOverlayId;
+      }
+      const to = fromClient(ev);
+      const size = { w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y) };
+      if (ev.shiftKey) size.w = size.h = Math.max(size.w, size.h);
+      const end = { x: from.x + Math.sign(to.x - from.x || 1) * size.w, y: from.y + Math.sign(to.y - from.y || 1) * size.h };
+      updateOverlay(id!, {
+        x: Math.round((from.x + end.x) / 2 - frame.width / 2),
+        y: Math.round((from.y + end.y) / 2 - frame.height / 2),
+        shape: { ...DEFAULT_SHAPE, type, width: Math.max(4, Math.round(size.w)), height: Math.max(4, Math.round(size.h)) },
+      });
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      if (id) setTool('select');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
+
+  const onStagePanStart = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Mano o botón central: mueve la vista, no el clip.
+    if (e.button !== 1 && !(e.button === 0 && tool === 'hand')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const onMove = (ev: PointerEvent) => setPan({ x: pan.x + ev.clientX - e.clientX, y: pan.y + ev.clientY - e.clientY });
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const onStagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (tool === 'object-mask' && !objectClip) {
+      if (isPlaying) setIsPlaying(false);
+      if (candidates.length) setSelectedClipId(candidates.at(-1)!.id);
+      return;
+    }
+    if (tool === 'text') {
+      const at = fromClient(e);
+      addOverlayFromTemplate('text');
+      const id = useEditorStore.getState().selectedOverlayId;
+      if (id) updateOverlay(id, { x: Math.round(at.x - frame.width / 2), y: Math.round(at.y - frame.height / 2) });
+      setTool('select');
+      return;
+    }
+    if (isPlaying) setIsPlaying(false);
+    if (tool === 'rect' || tool === 'ellipse' || tool === 'polygon') {
+      drawShape(e, tool);
+      return;
+    }
+    // Un clic fuera de la máscara termina de editarla, como en Premiere.
+    if (activeMask) {
+      setActiveMask(null);
+      return;
+    }
+    const point = fromClient(e);
+    const under = activeVideoClips.filter((c) => poseContains(poseOf(c), mediaOf(c), frame, point)).reverse();
+    // Un clip ya elegido se puede arrastrar aunque otro lo tape; un clic sin arrastrar toma el de encima.
+    const grabbed = under.find((c) => c.id === selectedClipId) ?? under[0];
+    if (!grabbed) {
+      setDirectClipId(null);
+      setSelectedClipId(null);
+      setSelectedOverlayId(null);
+      return;
+    }
+    const wasShown = directClip?.id === grabbed.id;
+    if (grabbed.id !== selectedClipId) setSelectedClipId(grabbed.id);
+    setDirectClipId(grabbed.id);
+    const pickTop = () => {
+      if (!wasShown || e.detail > 1 || under[0].id === grabbed.id) return;
+      setSelectedClipId(under[0].id);
+      setDirectClipId(under[0].id);
+    };
+    const pose = poseOf(grabbed);
+    const media = mediaOf(grabbed);
+    dragClip(
+      e,
+      grabbed,
+      (from, to, ev) => {
+        const snapPx = snapEnabled !== ev.ctrlKey ? SNAP_SCREEN_PX / pxScale : 0;
+        const next = movePose(pose, media, frame, { x: to.x - from.x, y: to.y - from.y }, { axisLock: ev.shiftKey, snapPx });
+        setGuides({ x: next.guideX, y: next.guideY });
+        return { x: next.x, y: next.y };
+      },
+      pickTop
+    );
+  };
+
   return (
-    <section className="tl-monitor">
+    <section ref={monitorRef} className="tl-monitor">
       <div className="tl-panel-header">
-        <span className="dk-tab dk-tab--cian">Programa: {project.name}</span>
+        <span className="dk-tab dk-tab--cian tl-monitor-name" title={project.name}>
+          Programa: {project.name}
+        </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, color: 'var(--gris)' }}>
+          <span style={{ fontSize: 11, color: 'var(--gris)', whiteSpace: 'nowrap' }}>
             {project.settings.width}×{project.settings.height} · {project.settings.fps} fps
           </span>
           <select
             className="tl-select"
             aria-label="Zoom del monitor"
             value={monitorZoom}
-            onChange={(e) => setMonitorZoom(e.target.value as typeof monitorZoom)}
+            onChange={(e) => {
+              setMonitorZoom(e.target.value);
+              if (e.target.value === 'fit') setPan({ x: 0, y: 0 });
+            }}
           >
             <option value="fit">Ajustar</option>
-            <option value="50">50%</option>
-            <option value="100">100%</option>
-            <option value="150">150%</option>
+            {[10, 25, 50, 75, 100, 150, 200, 400].map((z) => (
+              <option key={z} value={z}>{z}%</option>
+            ))}
+          </select>
+          <select
+            className="tl-select"
+            aria-label="Resolución de reproducción"
+            title="Resolución de reproducción"
+            value={previewScale}
+            onChange={(e) => setPreviewScale(Number(e.target.value))}
+          >
+            <option value={0}>Auto</option>
+            <option value={1}>Completa</option>
+            <option value={0.5}>1/2</option>
+            <option value={0.25}>1/4</option>
           </select>
           <select
             className="tl-select"
@@ -570,53 +501,53 @@ export function ProgramMonitor() {
         </div>
       </div>
 
-      <div className="tl-monitor-stage">
+      <div ref={stageRef} className={`tl-monitor-stage ${tool === 'hand' ? 'tl-cursor-hand' : ''}`} onPointerDownCapture={onStagePanStart} onPointerDown={onStagePointerDown}>
         <div ref={stageFrameRef} className="tl-monitor-frame" style={frameStyle}>
-          {activeVideoClips.map((clip) => {
-            const asset = assetMap.get(clip.assetId);
-            const src = resolveWorkerUrl(asset?.streamUrl ?? asset?.localObjectUrl);
-            if (!src) return null;
-            if (clip.kind === 'image') {
-              return <ImageLayer key={clip.id} clip={clip} src={src} playheadSec={playheadSec} />;
-            }
-            const alphaSrc = clip.matting?.enabled ? resolveWorkerUrl(clip.matting.alphaUrl) : null;
-            if (alphaSrc) {
-              return (
-                <MattedVideoLayer
-                  key={clip.id}
-                  clip={clip}
-                  src={src}
-                  alphaSrc={alphaSrc}
-                  playheadSec={playheadSec}
-                  isPlaying={isPlaying}
-                  playbackRate={playbackRate}
-                />
-              );
-            }
-            return (
-              <VideoLayer
-                key={clip.id}
-                clip={clip}
-                src={src}
-                playheadSec={playheadSec}
-                isPlaying={isPlaying}
-                playbackRate={playbackRate}
-              />
-            );
+          <div
+            className="tl-monitor-canvas"
+            style={{
+              width: project.settings.width,
+              height: project.settings.height,
+              transform: `scale(${canvasScale})`,
+            }}
+          >
+          {programLayers(project, playheadSec, isPlaying, playbackRate, (ov) => {
+            return ov.kind === 'shape' ? (
+            <ShapeOverlay
+              key={ov.id}
+              overlay={ov}
+              frameW={project.settings.width}
+              frameH={project.settings.height}
+              screenScale={canvasScale * zoomScale}
+              selected={selectedOverlayId === ov.id}
+              onPointerDown={(e) => startOverlayDrag(e, ov)}
+              onChange={(patch) => updateOverlay(ov.id, patch)}
+            />
+          ) : ov.kind === 'text' ? (
+            <TextOverlay
+              key={ov.id}
+              overlay={ov}
+              frameW={project.settings.width}
+              frameH={project.settings.height}
+              screenScale={canvasScale * zoomScale}
+              selected={selectedOverlayId === ov.id}
+              onPointerDown={(e) => startOverlayDrag(e, ov)}
+              onScale={(scale) => updateOverlay(ov.id, { scale: Math.min(3, Math.max(0.15, Math.round(scale * 1000) / 1000)) })}
+            />
+          ) : (
+            <OverlayCard
+              key={ov.id}
+              overlay={ov}
+              frameW={project.settings.width}
+              frameH={project.settings.height}
+              selected={selectedOverlayId === ov.id}
+              onPointerDown={(e) => startOverlayDrag(e, ov)}
+            />);
           })}
 
-          {maxVignette > 0.05 && (
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                pointerEvents: 'none',
-                background: `radial-gradient(ellipse at center, transparent ${Math.max(25, 72 - maxVignette * 35)}%, rgba(0,0,0,${Math.min(0.88, maxVignette * 0.9)}) 100%)`,
-              }}
-            />
-          )}
+          </div>
 
-          {activeVideoClips.length === 0 && (
+          {layers.length === 0 && (
             <div
               style={{
                 position: 'absolute',
@@ -634,75 +565,18 @@ export function ProgramMonitor() {
             </div>
           )}
 
-          {activeOverlays.map((ov) => {
-            const charFile =
-              ov.character === 'mmerf'
-                ? 'mmerf.png'
-                : ov.character === 'dialektico'
-                ? 'dialektico_1.png'
-                : ov.character === 'aelacor'
-                ? 'aelacor_1.png'
-                : ov.character === 'kagnadi'
-                ? 'kagnadi_1.png'
-                : null;
-            return (
-              <div
-                key={ov.id}
-                className={`tl-overlay-preview tl-overlay-preview--${ov.kind} ${selectedOverlayId === ov.id ? 'selected' : ''}`}
-                style={{
-                  borderLeftColor: ov.accentColor,
-                  borderBottomColor: ov.accentColor,
-                  transform: `translate(${ov.x * 0.4}px, ${ov.y * 0.4}px) scale(${ov.scale})`,
-                }}
-                title="Arrastra para mover esta plantilla en el encuadre"
-                onPointerDown={(e) => startOverlayDrag(e, ov)}
-              >
-                {charFile && (
-                  <img
-                    src={`./brand/characters/${charFile}`}
-                    alt={ov.character}
-                    className="dk-pixel-icon tl-overlay-char"
-                    draggable={false}
-                  />
-                )}
-                <div>
-                  <div className="tl-overlay-title">{ov.title}</div>
-                  {ov.subtitle && <div className="tl-overlay-sub">{ov.subtitle}</div>}
-                </div>
-              </div>
-            );
-          })}
-
-          {activeSubtitle && (
-            <div
-              className={`tl-subtitle-overlay tl-subtitle-overlay--${subStyle.preset}`}
-              style={{
-                ...subtitlePosStyle,
-                fontSize: `${Math.max(12, Math.round(subStyle.fontSize * 0.48))}px`,
-              }}
-            >
-              <span>
-                {subStyle.preset === 'dialektico-karaoke' && activeSubtitle.words && activeSubtitle.words.length > 0
-                  ? activeSubtitle.words.map((w, idx) => {
-                      const active = playheadSec >= w.startSec && playheadSec <= w.endSec + 0.05;
-                      const spoken = playheadSec > w.endSec + 0.05;
-                      return (
-                        <strong
-                          key={`${activeSubtitle.id}_w_${idx}`}
-                          style={{
-                            color: active || spoken ? subStyle.highlightColor : '#FFFFFF',
-                            marginRight: '0.28em',
-                            transition: 'color 80ms linear',
-                          }}
-                        >
-                          {w.word}
-                        </strong>
-                      );
-                    })
-                  : activeSubtitle.text}
-              </span>
-            </div>
-          )}
+          <div
+            className="tl-monitor-canvas tl-monitor-canvas--overlays"
+            style={{
+              width: project.settings.width,
+              height: project.settings.height,
+              transform: `scale(${canvasScale})`,
+            }}
+          >
+            {activeSubtitles.length > 0 && (
+              <SubtitleLayer cues={activeSubtitles} style={project.subtitleStyle} playheadSec={playheadSec} />
+            )}
+          </div>
 
           {safeGuide === 'title' && (
             <div className="tl-guide-box" style={{ inset: '5%' }}>
@@ -720,26 +594,49 @@ export function ProgramMonitor() {
             </div>
           )}
 
-          {activeAudioClips.map((clip) => {
-            const asset = assetMap.get(clip.assetId);
-            const track = trackMap.get(clip.trackId);
-            const src = resolveWorkerUrl(asset?.streamUrl ?? asset?.localObjectUrl);
-            if (!src || !track) return null;
-            const muted = track.muted || (anySolo && !track.solo);
-            return (
-              <AudioLayer
-                key={clip.id}
-                clip={clip}
-                src={src}
-                playheadSec={playheadSec}
-                isPlaying={isPlaying}
-                playbackRate={playbackRate}
-                muted={muted}
-                masterVolDb={project.audioMaster?.volumeDb ?? 0}
-              />
-            );
-          })}
+          <SequenceAudio project={project} playheadSec={playheadSec} isPlaying={isPlaying} playbackRate={playbackRate} />
         </div>
+        {tool === 'object-mask' && !objectClip && (
+          <div className="tl-object-bar" role="status">
+            {isPlaying ? 'Pausa para seleccionar un objeto' : candidates.length ? 'Selecciona un clip visible o haz clic para usar el superior' : 'Sitúa el cabezal sobre una imagen o un vídeo visible'}
+            <button type="button" className="tl-mini-btn" onPointerDown={(e) => e.stopPropagation()} onClick={() => setTool('select')}>Cancelar</button>
+          </div>
+        )}
+        {objectClip && (
+          <ObjectMaskTool
+            key={objectClip.id}
+            clip={objectClip}
+            sourceSec={computeSourceTime(objectClip, heldPlayhead(objectClip, playheadSec).at)}
+            pose={poseOf(objectClip)}
+            media={mediaOf(objectClip)}
+            frame={frame}
+            toStage={toStage}
+            fromClient={fromClient}
+          />
+        )}
+        {maskClip && maskEntry && !objectClip && (
+          <MaskBox
+            key={maskEntry.id}
+            onCancel={() => editEffects(maskClip.id, (c) => maskEntry.type === 'mask' ? removeEffect(c, maskEntry.id) : removeMask(c, maskEntry.id), 'Trazado cancelado')}
+            mask={effectValues(maskEntry, Math.max(0, playheadSec - maskClip.startSec)) as unknown as MaskParams}
+            pose={poseOf(maskClip)}
+            media={mediaOf(maskClip)}
+            frame={frame}
+            toStage={toStage}
+            fromClient={fromClient}
+            onChange={(patch) => editEffects(maskClip.id, (c, at, makeId) => setEffectParams(c, maskEntry.id, { ...patch }, at, makeId))}
+          />
+        )}
+        {directClip && !maskEntry && (
+          <MonitorTransformBox
+            pose={poseOf(directClip)}
+            media={mediaOf(directClip)}
+            frame={frame}
+            toStage={toStage}
+            guides={guides}
+            onHandleDown={onHandleDown}
+          />
+        )}
       </div>
 
       {/* Barra de scrub directa del Monitor de Programa */}
@@ -760,6 +657,15 @@ export function ProgramMonitor() {
         <div className="dk-timecode tl-tc-display">{formatTimecode(playheadSec, project.settings.fps)}</div>
 
         <div className="tl-transport-btns">
+          <button className="dk-btn-ghost" type="button" title="Agregar marcador (M)" onClick={addMarker}>
+            ▾
+          </button>
+          <button className="dk-btn-ghost" type="button" title="Marcar entrada (I)" onClick={() => setSequenceRange({ inSec: playheadSec })}>
+            &#123;
+          </button>
+          <button className="dk-btn-ghost" type="button" title="Marcar salida (O)" onClick={() => setSequenceRange({ outSec: playheadSec })}>
+            &#125;
+          </button>
           <button className="dk-btn-ghost" type="button" title="Ir al inicio" onClick={() => setPlayheadSec(0)}>
             |&lt;
           </button>
@@ -803,7 +709,19 @@ export function ProgramMonitor() {
           <button className="dk-btn-ghost" type="button" title="Cuadro adelante (→)" onClick={() => stepFrame(1)}>
             &gt;
           </button>
-          <button className="dk-btn-ghost" type="button" title="Exportar fotograma PNG" onClick={exportProgramSnapshot}>
+          <button
+            className={`dk-btn-ghost ${loopPlayback ? 'active' : ''}`}
+            type="button"
+            aria-pressed={loopPlayback}
+            title="Reproducir en bucle: el rango marcado o toda la secuencia"
+            onClick={toggleLoop}
+          >
+            ⟳
+          </button>
+          <button className="dk-btn-ghost" type="button" title="Pantalla completa (Ctrl+P)" onClick={() => runCommand('program.fullscreen')}>
+            ⛶
+          </button>
+          <button className="dk-btn-ghost" type="button" title="Exportar fotograma PNG" onClick={() => void exportProgramSnapshot()}>
             📷
           </button>
         </div>

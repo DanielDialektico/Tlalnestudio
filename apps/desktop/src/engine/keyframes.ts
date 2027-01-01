@@ -45,6 +45,18 @@ export function applyEasing(t: number, easing: EasingType, bezier?: [number, num
   return solveCubicBezier(clamped, x1, y1, x2, y2);
 }
 
+/** Las pistas de cámara se generan ordenadas, con una muestra por fotograma. */
+export function cameraValue(track: Keyframe[] | undefined, sec: number, fallback: number): number {
+  if (!track?.length) return fallback;
+  let lo = 0, hi = track.length - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (track[mid].timeSec <= sec) lo = mid;
+    else hi = mid;
+  }
+  return evaluateTrackValue([track[lo], track[hi]], sec, fallback);
+}
+
 export function evaluateTrackValue(
   keyframes: Keyframe[] | undefined,
   localTimeSec: number,
@@ -69,17 +81,50 @@ export function evaluateTrackValue(
   return fallback;
 }
 
+/** Cambia el keyframe que hay en ese instante o crea uno que hereda la curva del tramo donde cae. */
+export function setKeyframeValue(
+  track: Keyframe[],
+  timeSec: number,
+  value: number,
+  toleranceSec: number,
+  makeId: (prefix: string) => string
+): Keyframe[] {
+  const hit = track.find((k) => Math.abs(k.timeSec - timeSec) <= toleranceSec);
+  if (hit) return track.map((k) => (k === hit ? { ...k, value } : k));
+  const before = track.filter((k) => k.timeSec < timeSec).sort((a, b) => b.timeSec - a.timeSec)[0];
+  const added: Keyframe = {
+    id: makeId('kf'),
+    timeSec,
+    value,
+    easing: before?.easing ?? 'linear',
+    bezier: before?.bezier,
+  };
+  return [...track, added].sort((a, b) => a.timeSec - b.timeSec);
+}
+
 export interface EvaluatedClipState {
   x: number;
   y: number;
   scale: number;
+  scaleY: number;
   rotation: number;
+  anchorX: number;
+  anchorY: number;
   opacity: number;
   volumeDb: number;
+  /** Recorte en % de la imagen. */
+  cropLeft: number;
+  cropTop: number;
+  cropRight: number;
+  cropBottom: number;
   /** Progreso 0..1 de transición de entrada (1 = completada) */
   inProgress: number;
   /** Progreso 0..1 de transición de salida (1 = aún no empieza, 0 = salida completa) */
   outProgress: number;
+}
+
+export function isUniformScale(clip: TimelineClip): boolean {
+  return clip.transform.scaleY == null && !clip.keyframes?.scaleY?.length;
 }
 
 export function evaluateClipStateAtTime(clip: TimelineClip, localTimeSec: number): EvaluatedClipState {
@@ -87,6 +132,11 @@ export function evaluateClipStateAtTime(clip: TimelineClip, localTimeSec: number
   const x = evaluateTrackValue(kfs.x, localTimeSec, clip.transform.x);
   const y = evaluateTrackValue(kfs.y, localTimeSec, clip.transform.y);
   const scale = evaluateTrackValue(kfs.scale, localTimeSec, clip.transform.scale);
+  const scaleY = evaluateTrackValue(kfs.scaleY, localTimeSec, clip.transform.scaleY ?? scale);
+  const anchorX = evaluateTrackValue(kfs.anchorX, localTimeSec, clip.transform.anchorX ?? 0);
+  const anchorY = evaluateTrackValue(kfs.anchorY, localTimeSec, clip.transform.anchorY ?? 0);
+  const crop = clip.effects?.crop;
+  const side = (track: Keyframe[] | undefined, value = 0) => Math.min(100, Math.max(0, evaluateTrackValue(track, localTimeSec, value)));
   const rotation = evaluateTrackValue(kfs.rotation, localTimeSec, clip.transform.rotation);
   const opacity = Math.min(1, Math.max(0, evaluateTrackValue(kfs.opacity, localTimeSec, clip.transform.opacity)));
   const volumeDb = evaluateTrackValue(kfs.volumeDb, localTimeSec, clip.audio.volumeDb);
@@ -111,7 +161,15 @@ export function evaluateClipStateAtTime(clip: TimelineClip, localTimeSec: number
     }
   }
 
-  return { x, y, scale, rotation, opacity, volumeDb, inProgress, outProgress };
+  return {
+    x, y, scale, scaleY, rotation, anchorX, anchorY, opacity, volumeDb,
+    cropLeft: side(kfs.cropLeft, crop?.left),
+    cropTop: side(kfs.cropTop, crop?.top),
+    cropRight: side(kfs.cropRight, crop?.right),
+    cropBottom: side(kfs.cropBottom, crop?.bottom),
+    inProgress,
+    outProgress,
+  };
 }
 
 function mkKf(prefix: string, timeSec: number, value: number, easing: EasingType = 'ease-in-out'): Keyframe {

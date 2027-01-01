@@ -1,0 +1,399 @@
+// Efectos de audio del panel Efectos. El encabezado es el de `shaders/effects.glsl`:
+//   id | nombre | carpeta | palabras clave | descripción
+// y cada ajuste es `float clave; //# Etiqueta | min | max | paso | valor | sufijo`, `… | toggle | 0` o `… | op0, op1 | 0`.
+// `audio_effects.py` dice cómo suena cada uno. Los valores de fábrica ya se notan al soltarlo en un clip.
+
+//@ amplify | Amplificar | Amplitud y compresión | ganancia subir volumen amplify | Sube o baja cada canal.
+float left; //# Ganancia izquierda | -60 | 30 | 0.1 | 6 | dB
+float right; //# Ganancia derecha | -60 | 30 | 0.1 | 6 | dB
+
+//@ audioChannelMixer | Mezclador de canales | Amplitud y compresión | channel mixer izquierda derecha | Decide cuánto de cada canal original va a cada lado.
+float ll; //# Izquierdo desde izquierdo | -2 | 2 | 0.01 | 0.5 | %
+float lr; //# Izquierdo desde derecho | -2 | 2 | 0.01 | 0.5 | %
+float rl; //# Derecho desde izquierdo | -2 | 2 | 0.01 | 0.5 | %
+float rr; //# Derecho desde derecho | -2 | 2 | 0.01 | 0.5 | %
+
+//@ singleCompressor | Compresor de banda única | Amplitud y compresión | dinámica voz emparejar | Empareja las partes fuertes y suaves.
+float threshold; //# Umbral | -60 | 0 | 0.1 | -20 | dB
+float ratio; //# Proporción | 1 | 20 | 0.1 | 4 | :1
+float attack; //# Ataque | 0.1 | 500 | 0.1 | 10 | ms
+float release; //# Liberación | 1 | 3000 | 1 | 100 | ms
+float makeup; //# Ganancia de salida | 0 | 30 | 0.1 | 4 | dB
+
+//@ tubeCompressor | Compresor en forma de tubo | Amplitud y compresión | válvula cálido tube | Compresión suave con el color de una válvula.
+float threshold; //# Umbral | -60 | 0 | 0.1 | -24 | dB
+float ratio; //# Proporción | 1 | 20 | 0.1 | 3 | :1
+float attack; //# Ataque | 0.1 | 500 | 0.1 | 15 | ms
+float release; //# Liberación | 1 | 3000 | 1 | 200 | ms
+float drive; //# Calor | 0 | 1 | 0.005 | 0.35 | %
+float makeup; //# Ganancia de salida | 0 | 30 | 0.1 | 4 | dB
+
+//@ multibandCompressor | Compresor multibanda | Amplitud y compresión | graves medios agudos bandas | Comprime por separado cuatro zonas de frecuencia.
+float cross1; //# Cruce bajo | 40 | 500 | 1 | 120 | Hz
+float cross2; //# Cruce medio | 500 | 4000 | 1 | 2000 | Hz
+float cross3; //# Cruce alto | 4000 | 16000 | 10 | 8000 | Hz
+float t1; //# Umbral graves | -60 | 0 | 0.1 | -20 | dB
+float t2; //# Umbral medios bajos | -60 | 0 | 0.1 | -22 | dB
+float t3; //# Umbral medios altos | -60 | 0 | 0.1 | -26 | dB
+float t4; //# Umbral agudos | -60 | 0 | 0.1 | -30 | dB
+float g1; //# Ganancia graves | -18 | 18 | 0.1 | 3 | dB
+float g2; //# Ganancia medios bajos | -18 | 18 | 0.1 | 3 | dB
+float g3; //# Ganancia medios altos | -18 | 18 | 0.1 | 4 | dB
+float g4; //# Ganancia agudos | -18 | 18 | 0.1 | 4 | dB
+float ratio; //# Proporción | 1 | 20 | 0.1 | 3 | :1
+float attack; //# Ataque | 0.1 | 500 | 0.1 | 10 | ms
+float release; //# Liberación | 1 | 3000 | 1 | 120 | ms
+float limiter; //# Limitador de salida | toggle | 1
+
+//@ deEsser | DeEsser | Amplitud y compresión | sibilancia eses voz | Baja las eses que chillan en la voz.
+float threshold; //# Umbral | -60 | 0 | 0.1 | -35 | dB
+float frequency; //# Frecuencia central | 2000 | 12000 | 10 | 6500 | Hz
+float width; //# Ancho de banda | 500 | 8000 | 10 | 3500 | Hz
+float ratio; //# Reducción | 1 | 20 | 0.1 | 6 | :1
+float listen; //# Oír solo las eses | toggle | 0
+
+//@ dynamics | Dinámica | Amplitud y compresión | puerta compresor expansor limitador gate | Puerta automática, compresor, expansor y limitador en uno.
+float gate; //# Puerta automática | toggle | 1
+float gateThreshold; //# Umbral de la puerta | -80 | 0 | 0.1 | -45 | dB
+float gateRelease; //# Liberación de la puerta | 10 | 3000 | 1 | 200 | ms
+float comp; //# Compresor | toggle | 1
+float compThreshold; //# Umbral del compresor | -60 | 0 | 0.1 | -20 | dB
+float compRatio; //# Proporción del compresor | 1 | 20 | 0.1 | 3 | :1
+float makeup; //# Ganancia del compresor | 0 | 30 | 0.1 | 4 | dB
+float expand; //# Expansor | toggle | 0
+float expandThreshold; //# Umbral del expansor | -80 | 0 | 0.1 | -40 | dB
+float expandRatio; //# Proporción del expansor | 1 | 9 | 0.1 | 2 | :1
+float limit; //# Limitador | toggle | 1
+float ceiling; //# Umbral del limitador | -24 | 0 | 0.1 | -1 | dB
+
+//@ dynamicsProcessing | Procesamiento de dinámica | Amplitud y compresión | dynamics processing curva expansor | Dibuja con dos codos la relación entre el nivel que entra y el que sale.
+float low; //# Codo bajo | -80 | -20 | 0.5 | -50 | dB
+float lowRatio; //# Expansión por debajo | 1 | 10 | 0.1 | 2 | :1
+float high; //# Codo alto | -40 | 0 | 0.5 | -20 | dB
+float highRatio; //# Compresión por encima | 1 | 20 | 0.1 | 4 | :1
+float attack; //# Ataque | 1 | 500 | 1 | 10 | ms
+float release; //# Liberación | 10 | 3000 | 1 | 150 | ms
+float makeup; //# Ganancia de salida | -20 | 30 | 0.1 | 5 | dB
+
+//@ hardLimiter | Limitador forzado | Amplitud y compresión | hard limiter pico máximo | Nunca deja pasar el nivel máximo.
+float ceiling; //# Amplitud máxima | -24 | 0 | 0.1 | -1 | dB
+float boost; //# Aumento de entrada | -12 | 24 | 0.1 | 6 | dB
+float release; //# Tiempo de liberación | 1 | 1000 | 1 | 80 | ms
+
+//@ channelVolume | Volumen del canal | Amplitud y compresión | izquierda derecha nivel | Nivel de cada canal por separado.
+float left; //# Izquierdo | -60 | 12 | 0.1 | 0 | dB
+float right; //# Derecho | -60 | 12 | 0.1 | -12 | dB
+
+//@ analogDelay | Retardo analógico | Retardo y eco | analog delay cinta eco | Eco con el sonido gastado de una máquina de cinta o de válvulas.
+float mode; //# Modo | Cinta, Cinta y válvula, Analógico | 0
+float delay; //# Retardo | 10 | 3000 | 1 | 320 | ms
+float feedback; //# Repetición | 0 | 0.95 | 0.005 | 0.45 | %
+float trash; //# Desgaste | 0 | 1 | 0.005 | 0.4 | %
+float spread; //# Propagación | 0 | 1 | 0.005 | 0.3 | %
+float dry; //# Nivel original | 0 | 1 | 0.005 | 1 | %
+float wet; //# Nivel del eco | 0 | 1 | 0.005 | 0.5 | %
+
+//@ delay | Retardo | Retardo y eco | delay eco repetir | Repite el sonido después de un tiempo.
+float delay; //# Retardo | 1 | 3000 | 1 | 400 | ms
+float feedback; //# Repetición | 0 | 0.95 | 0.005 | 0.4 | %
+float mix; //# Mezcla | 0 | 1 | 0.005 | 0.35 | %
+
+//@ multitapDelay | Retardo de punteo múltiple | Retardo y eco | multitap ecos ritmo | Cuatro ecos con tiempo, nivel y lado propios.
+float d1; //# Retardo 1 | 0 | 3000 | 1 | 150 | ms
+float l1; //# Nivel 1 | 0 | 1 | 0.005 | 0.5 | %
+float p1; //# Lado 1 | -1 | 1 | 0.01 | -0.7
+float d2; //# Retardo 2 | 0 | 3000 | 1 | 300 | ms
+float l2; //# Nivel 2 | 0 | 1 | 0.005 | 0.4 | %
+float p2; //# Lado 2 | -1 | 1 | 0.01 | 0.7
+float d3; //# Retardo 3 | 0 | 3000 | 1 | 450 | ms
+float l3; //# Nivel 3 | 0 | 1 | 0.005 | 0.3 | %
+float p3; //# Lado 3 | -1 | 1 | 0.01 | -0.4
+float d4; //# Retardo 4 | 0 | 3000 | 1 | 600 | ms
+float l4; //# Nivel 4 | 0 | 1 | 0.005 | 0.2 | %
+float p4; //# Lado 4 | -1 | 1 | 0.01 | 0.4
+
+//@ treble | Agudos | Filtro y EC | treble brillo | Sube o baja lo que está por encima de 4 kHz.
+float gain; //# Aumento | -24 | 24 | 0.1 | 6 | dB
+
+//@ bassBoost | Graves | Filtro y EC | bass bajos | Sube o baja lo que está por debajo de 200 Hz.
+float gain; //# Aumento | -24 | 24 | 0.1 | 6 | dB
+
+//@ graphicEq10 | Ecualizador gráfico (10 bandas) | Filtro y EC | eq bandas graves medios agudos | 10 deslizadores, de graves a agudos.
+float b31; //# 31 Hz | -24 | 24 | 0.1 | 4 | dB
+float b63; //# 63 Hz | -24 | 24 | 0.1 | 4 | dB
+float b125; //# 125 Hz | -24 | 24 | 0.1 | 0 | dB
+float b250; //# 250 Hz | -24 | 24 | 0.1 | 0 | dB
+float b500; //# 500 Hz | -24 | 24 | 0.1 | 0 | dB
+float b1000; //# 1 kHz | -24 | 24 | 0.1 | 0 | dB
+float b2000; //# 2 kHz | -24 | 24 | 0.1 | 0 | dB
+float b4000; //# 4 kHz | -24 | 24 | 0.1 | 0 | dB
+float b8000; //# 8 kHz | -24 | 24 | 0.1 | 3 | dB
+float b16000; //# 16 kHz | -24 | 24 | 0.1 | 3 | dB
+float master; //# Ganancia general | -24 | 24 | 0.1 | 0 | dB
+
+//@ graphicEq20 | Ecualizador gráfico (20 bandas) | Filtro y EC | eq bandas graves medios agudos | 20 deslizadores, de graves a agudos.
+float b31; //# 31 Hz | -24 | 24 | 0.1 | 4 | dB
+float b44; //# 44 Hz | -24 | 24 | 0.1 | 4 | dB
+float b63; //# 63 Hz | -24 | 24 | 0.1 | 4 | dB
+float b88; //# 88 Hz | -24 | 24 | 0.1 | 0 | dB
+float b125; //# 125 Hz | -24 | 24 | 0.1 | 0 | dB
+float b180; //# 180 Hz | -24 | 24 | 0.1 | 0 | dB
+float b250; //# 250 Hz | -24 | 24 | 0.1 | 0 | dB
+float b355; //# 355 Hz | -24 | 24 | 0.1 | 0 | dB
+float b500; //# 500 Hz | -24 | 24 | 0.1 | 0 | dB
+float b710; //# 710 Hz | -24 | 24 | 0.1 | 0 | dB
+float b1000; //# 1 kHz | -24 | 24 | 0.1 | 0 | dB
+float b1400; //# 1.4 kHz | -24 | 24 | 0.1 | 0 | dB
+float b2000; //# 2 kHz | -24 | 24 | 0.1 | 0 | dB
+float b2800; //# 2.8 kHz | -24 | 24 | 0.1 | 0 | dB
+float b4000; //# 4 kHz | -24 | 24 | 0.1 | 0 | dB
+float b5600; //# 5.6 kHz | -24 | 24 | 0.1 | 0 | dB
+float b8000; //# 8 kHz | -24 | 24 | 0.1 | 3 | dB
+float b11300; //# 11.3 kHz | -24 | 24 | 0.1 | 3 | dB
+float b16000; //# 16 kHz | -24 | 24 | 0.1 | 3 | dB
+float b20000; //# 20 kHz | -24 | 24 | 0.1 | 3 | dB
+float master; //# Ganancia general | -24 | 24 | 0.1 | 0 | dB
+
+//@ graphicEq30 | Ecualizador gráfico (30 bandas) | Filtro y EC | eq bandas graves medios agudos | 30 deslizadores, de graves a agudos.
+float b25; //# 25 Hz | -24 | 24 | 0.1 | 4 | dB
+float b31_5; //# 31.5 Hz | -24 | 24 | 0.1 | 4 | dB
+float b40; //# 40 Hz | -24 | 24 | 0.1 | 4 | dB
+float b50; //# 50 Hz | -24 | 24 | 0.1 | 4 | dB
+float b63; //# 63 Hz | -24 | 24 | 0.1 | 4 | dB
+float b80; //# 80 Hz | -24 | 24 | 0.1 | 4 | dB
+float b100; //# 100 Hz | -24 | 24 | 0.1 | 0 | dB
+float b125; //# 125 Hz | -24 | 24 | 0.1 | 0 | dB
+float b160; //# 160 Hz | -24 | 24 | 0.1 | 0 | dB
+float b200; //# 200 Hz | -24 | 24 | 0.1 | 0 | dB
+float b250; //# 250 Hz | -24 | 24 | 0.1 | 0 | dB
+float b315; //# 315 Hz | -24 | 24 | 0.1 | 0 | dB
+float b400; //# 400 Hz | -24 | 24 | 0.1 | 0 | dB
+float b500; //# 500 Hz | -24 | 24 | 0.1 | 0 | dB
+float b630; //# 630 Hz | -24 | 24 | 0.1 | 0 | dB
+float b800; //# 800 Hz | -24 | 24 | 0.1 | 0 | dB
+float b1000; //# 1 kHz | -24 | 24 | 0.1 | 0 | dB
+float b1250; //# 1.25 kHz | -24 | 24 | 0.1 | 0 | dB
+float b1600; //# 1.6 kHz | -24 | 24 | 0.1 | 0 | dB
+float b2000; //# 2 kHz | -24 | 24 | 0.1 | 0 | dB
+float b2500; //# 2.5 kHz | -24 | 24 | 0.1 | 0 | dB
+float b3150; //# 3.15 kHz | -24 | 24 | 0.1 | 0 | dB
+float b4000; //# 4 kHz | -24 | 24 | 0.1 | 0 | dB
+float b5000; //# 5 kHz | -24 | 24 | 0.1 | 0 | dB
+float b6300; //# 6.3 kHz | -24 | 24 | 0.1 | 0 | dB
+float b8000; //# 8 kHz | -24 | 24 | 0.1 | 3 | dB
+float b10000; //# 10 kHz | -24 | 24 | 0.1 | 3 | dB
+float b12500; //# 12.5 kHz | -24 | 24 | 0.1 | 3 | dB
+float b16000; //# 16 kHz | -24 | 24 | 0.1 | 3 | dB
+float b20000; //# 20 kHz | -24 | 24 | 0.1 | 3 | dB
+float master; //# Ganancia general | -24 | 24 | 0.1 | 0 | dB
+
+//@ parametricEq | Ecualizador paramétrico | Filtro y EC | eq bandas graves medios agudos voz | Cinco bandas, dos repisas y dos filtros de corte.
+float hpOn; //# Corte de graves | toggle | 1
+float hp; //# Frecuencia del corte de graves | 10 | 2000 | 1 | 80 | Hz
+float lsf; //# Repisa grave | 20 | 1000 | 1 | 120 | Hz
+float lsg; //# Ganancia de la repisa grave | -24 | 24 | 0.1 | 0 | dB
+float f1; //# Banda 1 | 20 | 20000 | 1 | 200 | Hz
+float g1; //# Ganancia 1 | -24 | 24 | 0.1 | -3 | dB
+float q1; //# Q 1 | 0.1 | 30 | 0.05 | 1
+float f2; //# Banda 2 | 20 | 20000 | 1 | 500 | Hz
+float g2; //# Ganancia 2 | -24 | 24 | 0.1 | 0 | dB
+float q2; //# Q 2 | 0.1 | 30 | 0.05 | 1
+float f3; //# Banda 3 | 20 | 20000 | 1 | 1500 | Hz
+float g3; //# Ganancia 3 | -24 | 24 | 0.1 | 0 | dB
+float q3; //# Q 3 | 0.1 | 30 | 0.05 | 1
+float f4; //# Banda 4 | 20 | 20000 | 1 | 3500 | Hz
+float g4; //# Ganancia 4 | -24 | 24 | 0.1 | 3 | dB
+float q4; //# Q 4 | 0.1 | 30 | 0.05 | 1
+float f5; //# Banda 5 | 20 | 20000 | 1 | 8000 | Hz
+float g5; //# Ganancia 5 | -24 | 24 | 0.1 | 0 | dB
+float q5; //# Q 5 | 0.1 | 30 | 0.05 | 1
+float hsf; //# Repisa aguda | 1000 | 20000 | 10 | 10000 | Hz
+float hsg; //# Ganancia de la repisa aguda | -24 | 24 | 0.1 | 2 | dB
+float lpOn; //# Corte de agudos | toggle | 0
+float lp; //# Frecuencia del corte de agudos | 1000 | 20000 | 10 | 16000 | Hz
+float master; //# Ganancia general | -24 | 24 | 0.1 | 0 | dB
+
+//@ simpleParametricEq | Ecualizador paramétrico simple | Filtro y EC | eq una banda | Una sola banda: frecuencia, ancho y ganancia.
+float center; //# Centro | 20 | 20000 | 1 | 1000 | Hz
+float q; //# Q | 0.1 | 30 | 0.05 | 1
+float gain; //# Aumento | -24 | 24 | 0.1 | 8 | dB
+
+//@ fftFilter | Filtro FFT | Filtro y EC | fft filter curva | Curva de ganancia por ocho puntos, sin mover la fase.
+float g60; //# 60 Hz | -60 | 20 | 0.1 | -24 | dB
+float g150; //# 150 Hz | -60 | 20 | 0.1 | 0 | dB
+float g400; //# 400 Hz | -60 | 20 | 0.1 | 0 | dB
+float g1000; //# 1 kHz | -60 | 20 | 0.1 | 0 | dB
+float g2500; //# 2.5 kHz | -60 | 20 | 0.1 | 3 | dB
+float g6000; //# 6 kHz | -60 | 20 | 0.1 | 0 | dB
+float g10000; //# 10 kHz | -60 | 20 | 0.1 | -12 | dB
+float g16000; //# 16 kHz | -60 | 20 | 0.1 | -40 | dB
+
+//@ scientificFilter | Filtro científico | Filtro y EC | butterworth chebyshev bessel scientific | Filtros de laboratorio con orden y tipo a elegir.
+float kind; //# Tipo | Butterworth, Chebyshev, Bessel | 0
+float mode; //# Modo | Paso bajo, Paso alto, Paso de banda, Rechazo de banda | 1
+float order; //# Orden | 1 | 12 | 1 | 6
+float cutoff; //# Corte | 20 | 20000 | 1 | 300 | Hz
+float high; //# Corte alto | 20 | 20000 | 1 | 3000 | Hz
+float ripple; //# Ondulación (Chebyshev) | 0.1 | 6 | 0.1 | 1 | dB
+float gain; //# Ganancia | -24 | 24 | 0.1 | 0 | dB
+
+//@ notchFilter | Filtro de rechazo de banda | Filtro y EC | notch zumbido tonos | Quita hasta cuatro tonos muy precisos.
+float f1; //# Frecuencia 1 | 20 | 20000 | 0.5 | 60 | Hz
+float g1; //# Reducción 1 | 0 | 60 | 0.5 | 40 | dB
+float f2; //# Frecuencia 2 | 20 | 20000 | 0.5 | 120 | Hz
+float g2; //# Reducción 2 | 0 | 60 | 0.5 | 40 | dB
+float f3; //# Frecuencia 3 | 20 | 20000 | 0.5 | 180 | Hz
+float g3; //# Reducción 3 | 0 | 60 | 0.5 | 30 | dB
+float f4; //# Frecuencia 4 | 20 | 20000 | 0.5 | 240 | Hz
+float g4; //# Reducción 4 | 0 | 60 | 0.5 | 30 | dB
+float width; //# Ancho de la muesca | Estrecho, Muy estrecho, Superestrecho | 1
+
+//@ simpleNotch | Filtro de rechazo de banda simple | Filtro y EC | notch quitar frecuencia | Quita una zona alrededor de una frecuencia.
+float center; //# Centro | 20 | 20000 | 1 | 1000 | Hz
+float q; //# Q | 0.1 | 30 | 0.05 | 1
+
+//@ lowPass | Paso bajo | Filtro y EC | lowpass apagado teléfono pared | Quita lo que está por encima del corte.
+float cutoff; //# Corte | 20 | 20000 | 1 | 1200 | Hz
+
+//@ highPass | Paso alto | Filtro y EC | highpass quitar graves viento | Quita lo que está por debajo del corte.
+float cutoff; //# Corte | 20 | 20000 | 1 | 200 | Hz
+
+//@ bandPass | Paso de banda | Filtro y EC | bandpass radio teléfono | Deja solo una zona alrededor de una frecuencia.
+float center; //# Centro | 20 | 20000 | 1 | 1200 | Hz
+float q; //# Q | 0.1 | 30 | 0.05 | 1
+
+//@ phaser | Ajustador de fase | Modulación | phaser remolino | Remolino que va y viene al mover la fase.
+float speed; //# Velocidad de modulación | 0.1 | 2 | 0.01 | 0.5 | Hz
+float delay; //# Profundidad | 0.1 | 5 | 0.1 | 3 | ms
+float feedback; //# Retroalimentación | 0 | 0.95 | 0.005 | 0.5 | %
+float mix; //# Mezcla | 0 | 1 | 0.005 | 0.7 | %
+
+//@ flanger | Bordeador | Modulación | flanger avión jet | Copia retrasada que se mueve, como un avión que pasa.
+float delay; //# Tiempo de retardo inicial | 0 | 30 | 0.1 | 2 | ms
+float depth; //# Recorrido | 0 | 10 | 0.1 | 4 | ms
+float feedback; //# Retroalimentación | -0.95 | 0.95 | 0.005 | 0.4 | %
+float speed; //# Velocidad | 0.1 | 10 | 0.01 | 0.4 | Hz
+float phase; //# Fase estéreo | 0 | 1 | 0.005 | 0.25 | %
+float mix; //# Mezcla | 0 | 1 | 0.005 | 0.7 | %
+
+//@ chorusFlanger | Coro/Flanger | Modulación | chorus voces grosor | Varias copias que se mueven, para que una voz suene como muchas.
+float mode; //# Modo | Coro, Flanger | 0
+float speed; //# Velocidad | 0.1 | 5 | 0.01 | 0.6 | Hz
+float width; //# Ancho | 0 | 1 | 0.005 | 0.5 | %
+float intensity; //# Intensidad | 0 | 1 | 0.005 | 0.5 | %
+
+//@ clickRemover | Supresor automático de clics | Reducción de ruido y restauración | click remover chasquidos disco vinilo | Quita clics y chasquidos.
+float threshold; //# Umbral | 1 | 100 | 0.5 | 2
+float complexity; //# Complejidad | 0 | 25 | 0.5 | 4
+
+//@ deReverb | Cancelar reverberación | Reducción de ruido y restauración | dereverb cuarto eco seco | Baja la cola que deja un cuarto con eco.
+float amount; //# Cantidad | 0 | 1 | 0.005 | 0.6 | %
+float tail; //# Duración de la cola | 0.1 | 2 | 0.01 | 0.5 | s
+
+//@ deHummer | DeHummer | Reducción de ruido y restauración | zumbido corriente 60 hz 50 | Quita el zumbido de la corriente eléctrica y sus armónicos.
+float frequency; //# Frecuencia | 40 | 400 | 0.5 | 60 | Hz
+float reduction; //# Ganancia | 0 | 60 | 0.5 | 30 | dB
+float harmonics; //# Número de armónicos | 1 | 12 | 1 | 6
+float q; //# Q | 5 | 100 | 1 | 30
+float slope; //# Pendiente armónica | 0 | 1 | 0.005 | 0.2 | %
+
+//@ deNoise | Eliminar ruido | Reducción de ruido y restauración | denoise fondo aire ventilador | Baja el ruido de fondo constante.
+float amount; //# Cantidad | 0 | 60 | 0.5 | 18 | dB
+float auto; //# Medir el ruido del clip | toggle | 1
+float floor_; //# Nivel del ruido, si no se mide | -80 | -20 | 0.5 | -45 | dB
+
+//@ convolutionReverb | Reverberación de convolución | Reverberación | reverb espacio impulso | El eco de un lugar, con impulsos propios del programa.
+float space; //# Impulso | Sala pequeña, Aula, Sala de conciertos, Catedral, Placa, Baño, Bodega, Teléfono | 2
+float size; //# Tamaño de la sala | 0.5 | 1.5 | 0.005 | 1 | %
+float low; //# Amortiguación de graves | 0 | 1 | 0.005 | 0 | %
+float high; //# Amortiguación de agudos | 0 | 1 | 0.005 | 0.2 | %
+float predelay; //# Retardo previo | 0 | 300 | 1 | 10 | ms
+float width; //# Ancho | 0 | 1 | 0.005 | 1 | %
+float mix; //# Mezcla | 0 | 1 | 0.005 | 0.3 | %
+float gain; //# Ganancia | -24 | 24 | 0.1 | 0 | dB
+
+//@ studioReverb | Reverberación de estudio | Reverberación | reverb cuarto sala eco | Cuarto a la medida: tamaño, caída y primeros rebotes.
+float size; //# Tamaño de la sala | 2 | 100 | 1 | 25 | m
+float decay; //# Caída | 0.1 | 10 | 0.05 | 1.4 | s
+float early; //# Primeros rebotes | 0 | 1 | 0.005 | 0.4 | %
+float width; //# Ancho estéreo | 0 | 1 | 0.005 | 0.8 | %
+float high; //# Corte de altas frecuencias | 500 | 20000 | 10 | 9000 | Hz
+float low; //# Corte de bajas frecuencias | 20 | 1000 | 1 | 120 | Hz
+float diffusion; //# Difusión | 0 | 1 | 0.005 | 0.8 | %
+float dry; //# Nivel original | 0 | 1 | 0.005 | 1 | %
+float wet; //# Nivel de reverberación | 0 | 1 | 0.005 | 0.35 | %
+
+//@ surroundReverb | Reverberación envolvente | Reverberación | surround espacio amplio | Reverberación muy ancha. La secuencia es estéreo, así que el resultado también.
+float space; //# Impulso | Sala pequeña, Aula, Sala de conciertos, Catedral, Placa, Baño, Bodega, Teléfono | 3
+float center; //# Voz al centro | 0 | 1 | 0.005 | 0.5 | %
+float width; //# Ancho envolvente | 0 | 1 | 0.005 | 1 | %
+float predelay; //# Retardo previo | 0 | 300 | 1 | 25 | ms
+float mix; //# Mezcla | 0 | 1 | 0.005 | 0.35 | %
+
+//@ swapChannels | Cambiar canales | Especial | swap intercambiar lados | Cambia de lado los canales izquierdo y derecho.
+
+//@ distortion | Distorsión | Especial | saturar roto overdrive | Satura el sonido hasta romperlo.
+float kind; //# Curva | Suave, Válvula, Dura, Arcotangente | 1
+float drive; //# Cantidad | 0 | 60 | 0.5 | 18 | dB
+float tone; //# Brillo | 500 | 20000 | 10 | 8000 | Hz
+float mix; //# Mezcla | 0 | 1 | 0.005 | 1 | %
+float level; //# Volumen de salida | -40 | 12 | 0.1 | -6 | dB
+
+//@ fillLeft | Rellenar izquierda con derecha | Especial | fill left mono un lado | Copia el canal derecho en los dos lados.
+
+//@ fillRight | Rellenar derecha con izquierda | Especial | fill right mono un lado | Copia el canal izquierdo en los dos lados.
+
+//@ invertPhase | Invertir | Especial | fase polaridad | Invierte la fase de los canales elegidos.
+float left; //# Izquierdo | toggle | 1
+float right; //# Derecho | toggle | 1
+
+//@ mastering | Mastering | Especial | final loudness acabado | Ecualizador, reverberación, excitador, ancho y maximizador para el acabado final.
+float low; //# Graves | -12 | 12 | 0.1 | 1.5 | dB
+float mid; //# Presencia | -12 | 12 | 0.1 | 1 | dB
+float high; //# Agudos | -12 | 12 | 0.1 | 2 | dB
+float reverb; //# Reverberación | 0 | 1 | 0.005 | 0 | %
+float exciter; //# Excitador | 0 | 1 | 0.005 | 0.2 | %
+float width; //# Ensanchador | 0 | 2 | 0.01 | 1.15 | %
+float loudness; //# Maximizador de volumen | 0 | 1 | 0.005 | 0.35 | %
+
+//@ guitarSuite | Suite de guitarra | Especial | amplificador pedal overdrive | Compresor, filtro, distorsión y caja de amplificador.
+float compress; //# Compresor | 0 | 1 | 0.005 | 0.4 | %
+float filter_; //# Filtro | 100 | 8000 | 10 | 1200 | Hz
+float resonance; //# Resonancia | 0 | 1 | 0.005 | 0.2 | %
+float kind; //# Distorsión | Overdrive, Fuzz, Limpio | 0
+float amount; //# Cantidad de distorsión | 0 | 1 | 0.005 | 0.5 | %
+float cabinet; //# Amplificador | Caja pequeña, Caja 4x12, Radio, Ninguno | 1
+float mix; //# Mezcla | 0 | 1 | 0.005 | 1 | %
+
+//@ vocalEnhancer | Mejora de voz | Especial | vocal enhancer locución claridad | Aclara una voz, o le hace lugar en la música.
+float mode; //# Modo | Voz grave, Voz aguda, Música | 0
+float amount; //# Cantidad | 0 | 1 | 0.005 | 0.7 | %
+
+//@ ambiPanner | Panner - Ambisonics | Especial | ambix panorama espacial 360 | Sitúa una fuente en una esfera de primer orden y escucha la proyección en estéreo.
+float azimuth; //# Acimut | -180 | 180 | 1 | 45 | °
+float elevation; //# Elevación | -90 | 90 | 1 | 0 | °
+float distance; //# Distancia | 1 | 10 | 0.1 | 1 | m
+
+//@ ambiBinaural | Binauralizer - Ambisonics | Especial | ambix binaural auriculares 360 | Para AmbiX de 4 canales, colócalo primero. En mono o estéreo simula altavoces virtuales para auriculares.
+float yaw; //# Giro | -180 | 180 | 1 | 0 | °
+float pitch; //# Inclinación | -90 | 90 | 1 | 0 | °
+float separation; //# Separación | 0 | 1 | 0.01 | 0.8 | %
+
+//@ stereoExpander | Expansor de estéreo | Imagen estéreo | ancho mono abrir | Abre o cierra la imagen estéreo.
+float center; //# Panorámica central | -1 | 1 | 0.01 | 0
+float expand; //# Expansión estéreo | 0 | 3 | 0.01 | 1.5 | %
+
+//@ pitchShifter | Desfasador de tono | Hora y tono | pitch grave agudo ardilla semitonos | Cambia el tono sin cambiar la duración.
+float semitones; //# Semitonos | -12 | 12 | 1 | 3
+float cents; //# Centésimas | -100 | 100 | 1 | 0
+
+//@ balance | Equilibrio | General | balance panorámica izquierda derecha | Lleva el sonido hacia un lado.
+float balance; //# Equilibrio | -1 | 1 | 0.01 | -0.4
+
+//@ mute | Silencio | General | mute callar | Calla el clip completo o un solo canal.
+float all_; //# Silencio | toggle | 1
+float left; //# Silencio izquierdo | toggle | 0
+float right; //# Silencio derecho | toggle | 0
+
+//@ volume | Volumen | General | nivel ganancia | Nivel que se aplica en su lugar de la cadena, antes o después de otros efectos.
+float level; //# Nivel | -60 | 12 | 0.1 | -6 | dB

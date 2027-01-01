@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyEasing } from '../engine/keyframes';
+import { applyEasing, evaluateClipStateAtTime, isUniformScale } from '../engine/keyframes';
+import { removeCrop } from '../engine/effects/stack';
+import { AppliedEffects } from './AppliedEffects';
+import { ColorWheels, CurvesEditor } from './ColorTools';
+import { ClipInfo } from './ClipInfo';
+import { fillScale, MAX_SCALE, mediaSizeInFrame } from '../engine/monitorTransform';
+import { runCommand } from '../services/commandBus';
+import { ScrubValue } from './ScrubValue';
+import { activeCut } from '../engine/cutTransitions';
+import { CutProperties } from './CutProperties';
+import { ShapeProperties } from './ShapeProperties';
+import { TextProperties } from './TextProperties';
 import { useEditorStore } from '../store/editorStore';
+import { TransitionDuration, TransitionParams, TransitionSelect } from './TransitionFields';
 import {
   detectAssetSilences,
   exportSubtitlesFile,
@@ -16,6 +28,7 @@ import {
   type SubtitleJobStatus,
   type WorkerHealth,
 } from '../services/workerClient';
+import { BLEND_MODES } from '../types/project';
 import type {
   AnimationPresetId,
   AudioFadeCurve,
@@ -26,27 +39,49 @@ import type {
   MattingMode,
   SubtitleHighlightColor,
   SubtitlePreset,
-  VideoTransitionType,
 } from '../types/project';
+import { ProgramHistogram, TrackMeter } from './Scopes';
 
-type InspectorTab = 'effects' | 'color' | 'audio' | 'subtitles' | 'matting';
+type InspectorTab = 'effects' | 'stack' | 'info' | 'color' | 'audio' | 'subtitles' | 'matting';
 
 interface InspectorPanelProps {
   health: WorkerHealth | null;
   forcedTab?: InspectorTab;
 }
 
-const TRANSITION_OPTIONS: { value: VideoTransitionType; label: string }[] = [
-  { value: 'none', label: 'Ninguna' },
-  { value: 'cross-dissolve', label: 'Cross Dissolve' },
-  { value: 'dip-to-black', label: 'Dip to Black' },
-  { value: 'wipe-left', label: 'Wipe Izquierda' },
-  { value: 'wipe-right', label: 'Wipe Derecha' },
-  { value: 'slide-left', label: 'Slide Izquierda' },
-  { value: 'zoom-in', label: 'Zoom In' },
-  { value: 'pixelize', label: 'Pixelize' },
-  { value: 'glitch', label: 'Glitch' },
+const TABS: [InspectorTab, string, string][] = [
+  ['effects', 'Vídeo', 'Transformar, recortar, transiciones y velocidad'],
+  ['color', 'Color', 'Corrección de color y LUT'],
+  ['audio', 'Audio', 'Volumen, ecualizador y mezcla'],
+  ['stack', 'Efectos', 'Efectos aplicados al clip'],
+  ['subtitles', 'Subs', 'Subtítulos'],
+  ['info', 'Info', 'Información del clip y etiqueta'],
+  ['matting', 'IA', 'Recorte de fondo con IA'],
 ];
+
+const panText = (pan = 0) => (Math.abs(pan) < 0.005 ? 'Centro' : `${pan < 0 ? 'Izq' : 'Der'} ${Math.round(Math.abs(pan) * 100)}`);
+
+interface MotionRow {
+  prop: Exclude<KeyframeableProp, 'volumeDb'>;
+  label: string;
+  /** Rango del deslizador; lo escrito puede pasar de ahí hasta hardMin y hardMax. */
+  min: number;
+  max: number;
+  hardMin?: number;
+  hardMax?: number;
+  /** Factor entre el valor guardado y el que se muestra (100 para porcentajes). */
+  unit: number;
+  decimals?: number;
+  reset: number;
+  suffix: string;
+}
+
+const CROP_SIDES = [
+  { side: 'cropLeft', opposite: 'cropRight', label: 'Izquierda' },
+  { side: 'cropTop', opposite: 'cropBottom', label: 'Arriba' },
+  { side: 'cropRight', opposite: 'cropLeft', label: 'Derecha' },
+  { side: 'cropBottom', opposite: 'cropTop', label: 'Abajo' },
+] as const;
 
 const ANIMATION_PRESETS: { id: AnimationPresetId; label: string }[] = [
   { id: 'fade-in-out', label: 'Fade In/Out' },
@@ -71,63 +106,6 @@ function BezierCurveGraph({ easing, bezier }: { easing: EasingType; bezier: [num
       <line x1="8" y1="52" x2="92" y2="8" stroke="var(--grafito)" strokeDasharray="3 3" strokeWidth="1" />
       <polyline points={pts.join(' ')} fill="none" stroke="var(--cian)" strokeWidth="2" />
     </svg>
-  );
-}
-
-function AleacorHistogram({ exposure, contrast, saturation }: { exposure: number; contrast: number; saturation: number }) {
-  // Scope visual estilizado reactivo a los ajustes Lumetri del clip
-  const bars = Array.from({ length: 24 }, (_, i) => {
-    const x = i / 23;
-    const shifted = Math.min(1, Math.max(0, (x - 0.5) * contrast + 0.5 + exposure * 0.45));
-    const r = Math.exp(-Math.pow((shifted - 0.42) * 3.8, 2)) * (0.65 + saturation * 0.25);
-    const g = Math.exp(-Math.pow((shifted - 0.5) * 4.2, 2)) * 0.85;
-    const b = Math.exp(-Math.pow((shifted - 0.58) * 3.6, 2)) * (0.6 + saturation * 0.28);
-    return { r, g, b };
-  });
-  return (
-    <div className="tl-scope-box">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-        <img src="./brand/characters/aelacor_1.png" alt="Aleacor" className="dk-pixel-icon" width={28} />
-        <div>
-          <span className="dk-tab" style={{ background: 'var(--verde)', color: 'var(--noche)', fontSize: 11, padding: '1px 7px' }}>
-            Aleacor · Scope RGB
-          </span>
-        </div>
-      </div>
-      <svg viewBox="0 0 120 42" style={{ width: '100%', height: 48, background: 'var(--noche)', display: 'block' }}>
-        {bars.map((bar, i) => {
-          const x = i * 5 + 1;
-          return (
-            <g key={i}>
-              <rect x={x} y={40 - bar.r * 36} width={4} height={bar.r * 36} fill="#B90101" opacity={0.55} />
-              <rect x={x} y={40 - bar.g * 36} width={4} height={bar.g * 36} fill="#5CCB5F" opacity={0.5} />
-              <rect x={x} y={40 - bar.b * 36} width={4} height={bar.b * 36} fill="#3FE0D0" opacity={0.45} />
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-function VuMeter({ db, muted }: { db: number; muted: boolean }) {
-  const norm = muted ? 0 : Math.min(1, Math.max(0, (db + 36) / 48));
-  const segments = 12;
-  const lit = Math.round(norm * segments);
-  return (
-    <div className="tl-vu-bar" aria-hidden="true">
-      {Array.from({ length: segments }, (_, i) => {
-        const active = i < lit;
-        const color = i >= 10 ? '#B90101' : i >= 7 ? '#E8B04B' : '#5CCB5F';
-        return (
-          <span
-            key={i}
-            className="tl-vu-seg"
-            style={{ background: active ? color : 'var(--carbon)' }}
-          />
-        );
-      })}
-    </div>
   );
 }
 
@@ -160,10 +138,12 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
   const setPlayheadSec = useEditorStore((s) => s.setPlayheadSec);
   const updateOverlay = useEditorStore((s) => s.updateOverlay);
   const deleteOverlay = useEditorStore((s) => s.deleteOverlay);
-  const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
+  const setTransformAtPlayhead = useEditorStore((s) => s.setTransformAtPlayhead);
+  const setUniformScale = useEditorStore((s) => s.setUniformScale);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
   const updateClipEffects = useEditorStore((s) => s.updateClipEffects);
   const updateClipAudio = useEditorStore((s) => s.updateClipAudio);
+  const setTrackMix = useEditorStore((s) => s.setTrackMix);
   const updateClipMatting = useEditorStore((s) => s.updateClipMatting);
   const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
   const updateClipSpeed = useEditorStore((s) => s.updateClipSpeed);
@@ -181,13 +161,19 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
   const updateSubtitleStyle = useEditorStore((s) => s.updateSubtitleStyle);
   const addSubtitleCue = useEditorStore((s) => s.addSubtitleCue);
   const updateSubtitleCue = useEditorStore((s) => s.updateSubtitleCue);
+  const splitSubtitleCue = useEditorStore((s) => s.splitSubtitleCue);
+  const mergeSubtitleCue = useEditorStore((s) => s.mergeSubtitleCue);
   const deleteSubtitleCue = useEditorStore((s) => s.deleteSubtitleCue);
 
   const clip = project.clips.find((c) => c.id === selectedClipId) ?? null;
   const selectedOverlay = (project.overlays ?? []).find((o) => o.id === selectedOverlayId) ?? null;
+  const selectedCutId = useEditorStore((s) => s.selectedCutId);
+  const cutLeft = project.clips.find((c) => c.id === selectedCutId);
+  const cutPair = cutLeft ? activeCut(project.clips, cutLeft) : null;
   // Respeta la selección real: nunca modifica silenciosamente otro clip distinto al seleccionado
   const visualClip = clip && clip.kind !== 'audio' ? clip : null;
   const videoClip = clip && clip.kind === 'video' ? clip : null;
+  const soundClip = clip?.kind === 'audio' ? clip : project.clips.find((c) => c.kind === 'audio' && c.id === clip?.linkedClipId);
   const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
 
   // Sincroniza pestaña con workspace del TopBar
@@ -197,14 +183,14 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
 
   // Cambio inteligente de pestaña según tipo de selección
   useEffect(() => {
-    if (selectedOverlay) {
+    if (selectedOverlay || selectedCutId) {
       setTab('effects');
     } else if (clip?.kind === 'audio') {
       setTab('audio');
     } else if (clip && tab === 'audio') {
       setTab('effects');
     }
-  }, [clip?.id, clip?.kind, selectedOverlay?.id]);
+  }, [clip?.id, clip?.kind, selectedOverlay?.id, selectedCutId]);
 
   useEffect(() => {
     if (!health) return;
@@ -259,6 +245,17 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
       if (previewFrameUrl) URL.revokeObjectURL(previewFrameUrl);
     };
   }, [previewFrameUrl]);
+
+  const frame = project.settings;
+  const clipAsset = clip ? project.assets.find((a) => a.id === clip.assetId) : undefined;
+  // Los controles muestran el valor en el cabezal, que cambia si la propiedad está animada.
+  const motion = clip
+    ? evaluateClipStateAtTime(clip, Math.min(clip.durationSec, Math.max(0, playheadSec - clip.startSec)))
+    : null;
+
+  const editEffects = useEditorStore((st) => st.editEffects);
+  const uniformScale = !clip || isUniformScale(clip);
+  const bothScales = (scale: number) => (uniformScale ? { scale } : { scale, scaleY: scale });
 
   const addKeyframeNow = (prop: KeyframeableProp, value: number) => {
     if (!clip) return;
@@ -392,27 +389,23 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
   return (
     <aside className="tl-panel">
       <div className="tl-tabs-row" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === 'effects'} className={`tl-tab-btn ${tab === 'effects' ? 'active' : ''}`} onClick={() => setTab('effects')}>
-          FX
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'color'} className={`tl-tab-btn ${tab === 'color' ? 'active' : ''}`} onClick={() => setTab('color')}>
-          Color
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'audio'} className={`tl-tab-btn ${tab === 'audio' ? 'active' : ''}`} onClick={() => setTab('audio')}>
-          Audio
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'subtitles'} className={`tl-tab-btn ai ${tab === 'subtitles' ? 'active' : ''}`} onClick={() => setTab('subtitles')}>
-          Subs
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'matting'} className={`tl-tab-btn ai ${tab === 'matting' ? 'active' : ''}`} onClick={() => setTab('matting')}>
-          IA
-        </button>
+        {TABS.map(([id, label, title]) => (
+          <button key={id} type="button" role="tab" title={title} aria-selected={tab === id} className={`tl-tab-btn ${id === 'subtitles' || id === 'matting' ? 'ai' : ''} ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
       </div>
 
       <div className="tl-panel-body dk-scrollbar">
         {tab === 'effects' && (
           <>
-            {selectedOverlay ? (
+            {cutLeft && cutPair ? (
+              <CutProperties left={cutLeft} right={cutPair.right} cut={cutPair.cut} />
+            ) : selectedOverlay?.kind === 'shape' ? (
+              <ShapeProperties overlay={selectedOverlay} />
+            ) : selectedOverlay?.kind === 'text' ? (
+              <TextProperties overlay={selectedOverlay} />
+            ) : selectedOverlay ? (
               <div className="tl-section">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <span className="dk-tab" style={{ fontSize: 12, background: selectedOverlay.accentColor }}>
@@ -534,34 +527,85 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                       <summary className="tl-section-title">Movimiento y Keyframes ◆</summary>
                       {(
                         [
-                          { prop: 'x' as KeyframeableProp, label: 'Pos X', min: -600, max: 600, step: 1, val: clip.transform.x, fmt: `${clip.transform.x}px` },
-                          { prop: 'y' as KeyframeableProp, label: 'Pos Y', min: -600, max: 600, step: 1, val: clip.transform.y, fmt: `${clip.transform.y}px` },
-                          { prop: 'scale' as KeyframeableProp, label: 'Escala', min: 0.1, max: 3, step: 0.05, val: clip.transform.scale, fmt: `${Math.round(clip.transform.scale * 100)}%` },
-                          { prop: 'opacity' as KeyframeableProp, label: 'Opacidad', min: 0, max: 1, step: 0.02, val: clip.transform.opacity, fmt: `${Math.round(clip.transform.opacity * 100)}%` },
-                          { prop: 'rotation' as KeyframeableProp, label: 'Rotación', min: -180, max: 180, step: 1, val: clip.transform.rotation, fmt: `${clip.transform.rotation}°` },
-                        ]
-                      ).map((row) => (
-                        <div key={row.prop} className="tl-field-kf">
-                          <button
-                            type="button"
-                            className={`tl-kf-btn ${keyframeCount(row.prop) > 0 ? 'has-kf' : ''}`}
-                            title={`Añadir keyframe en ${row.label} (${keyframeCount(row.prop)})`}
-                            onClick={() => addKeyframeNow(row.prop, row.val)}
-                          >
-                            ◆
-                          </button>
-                          <span>{row.label}</span>
-                          <input
-                            type="range"
-                            min={row.min}
-                            max={row.max}
-                            step={row.step}
-                            value={row.val}
-                            onChange={(e) => updateClipTransform(clip.id, { [row.prop]: Number(e.target.value) })}
-                          />
-                          <span className="tl-field-val">{row.fmt}</span>
-                        </div>
-                      ))}
+                          { prop: 'x', label: 'Pos X', min: -frame.width, max: frame.width, unit: 1, reset: 0, suffix: 'px' },
+                          { prop: 'y', label: 'Pos Y', min: -frame.height, max: frame.height, unit: 1, reset: 0, suffix: 'px' },
+                          { prop: 'scale', label: 'Escala', min: 0, max: 300, hardMin: 1, hardMax: MAX_SCALE * 100, unit: 100, decimals: 1, reset: 1, suffix: '%' },
+                          ...(uniformScale ? [] : [{ prop: 'scaleY', label: 'Escala alto', min: 0, max: 300, hardMin: 1, hardMax: MAX_SCALE * 100, unit: 100, decimals: 1, reset: 1, suffix: '%' }]),
+                          { prop: 'opacity', label: 'Opacidad', min: 0, max: 100, hardMin: 0, hardMax: 100, unit: 100, reset: 1, suffix: '%' },
+                          { prop: 'rotation', label: 'Rotación', min: -180, max: 180, unit: 1, decimals: 1, reset: 0, suffix: '°' },
+                          { prop: 'anchorX', label: 'Ancla X', min: -frame.width / 2, max: frame.width / 2, unit: 1, reset: 0, suffix: 'px' },
+                          { prop: 'anchorY', label: 'Ancla Y', min: -frame.height / 2, max: frame.height / 2, unit: 1, reset: 0, suffix: 'px' },
+                        ] as MotionRow[]
+                      ).map((row) => {
+                        const shown = motion![row.prop] * row.unit;
+                        const change = (v: number) =>
+                          setTransformAtPlayhead(clip.id, { [row.prop]: Math.min(row.hardMax ?? 20000, Math.max(row.hardMin ?? -20000, v)) / row.unit });
+                        return (
+                          <div key={row.prop} className="tl-field-kf">
+                            <button
+                              type="button"
+                              className={`tl-kf-btn ${keyframeCount(row.prop) > 0 ? 'has-kf' : ''}`}
+                              title={`Añadir keyframe en ${row.label} (${keyframeCount(row.prop)})`}
+                              onClick={() => addKeyframeNow(row.prop, motion![row.prop])}
+                            >
+                              ◆
+                            </button>
+                            <span title="Doble clic para restablecer" onDoubleClick={() => change(row.reset * row.unit)}>
+                              {row.label}
+                            </span>
+                            <input
+                              type="range"
+                              aria-label={row.label}
+                              min={row.min}
+                              max={row.max}
+                              step={1}
+                              value={shown}
+                              onChange={(e) => change(Number(e.target.value))}
+                            />
+                            <ScrubValue
+                              label={row.label}
+                              value={shown}
+                              min={row.hardMin ?? -20000}
+                              max={row.hardMax ?? 20000}
+                              step={row.prop === 'scale' || row.prop === 'rotation' ? 0.5 : 1}
+                              decimals={row.decimals ?? 0}
+                              suffix={row.suffix}
+                              onChange={change}
+                            />
+                          </div>
+                        );
+                      })}
+
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, margin: '2px 0 8px' }}>
+                        <input type="checkbox" checked={uniformScale} onChange={(e) => setUniformScale(clip.id, e.target.checked)} />
+                        Escala uniforme
+                      </label>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+                        <button
+                          type="button"
+                          className="tl-mini-btn"
+                          title="Cubre todo el encuadre, sin franjas"
+                          onClick={() => setTransformAtPlayhead(clip.id, { x: 0, y: 0, anchorX: 0, anchorY: 0, ...bothScales(fillScale(mediaSizeInFrame(clipAsset, frame), frame)) })}
+                        >
+                          Rellenar
+                        </button>
+                        <button
+                          type="button"
+                          className="tl-mini-btn"
+                          title="Muestra la imagen completa dentro del encuadre"
+                          onClick={() => setTransformAtPlayhead(clip.id, { x: 0, y: 0, anchorX: 0, anchorY: 0, ...bothScales(1) })}
+                        >
+                          Ajustar
+                        </button>
+                        <button
+                          type="button"
+                          className="tl-mini-btn"
+                          title="Posición, escala, rotación y opacidad originales"
+                          onClick={() => setTransformAtPlayhead(clip.id, { x: 0, y: 0, anchorX: 0, anchorY: 0, ...bothScales(1), rotation: 0, opacity: 1 })}
+                        >
+                          Restablecer
+                        </button>
+                      </div>
 
                       <div className="tl-field" style={{ marginTop: 6 }}>
                         <span>Curva</span>
@@ -626,149 +670,87 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                       )}
                     </details>
 
+                    <details className="tl-accordion" open>
+                      <summary className="tl-section-title">Recortar</summary>
+                      {CROP_SIDES.map(({ side, opposite, label }) => {
+                        const max = 99 - motion![opposite];
+                        const value = motion![side];
+                        const change = (v: number) => setTransformAtPlayhead(clip.id, { [side]: Math.min(max, Math.max(0, v)) });
+                        return (
+                          <div key={side} className="tl-field-kf">
+                            <button type="button" className={`tl-kf-btn ${keyframeCount(side) > 0 ? 'has-kf' : ''}`} title={`Añadir keyframe en ${label} (${keyframeCount(side)})`} onClick={() => addKeyframeNow(side, value)}>
+                              ◆
+                            </button>
+                            <span title="Doble clic para restablecer" onDoubleClick={() => change(0)}>{label}</span>
+                            <input
+                              type="range"
+                              aria-label={`Recorte ${label}`}
+                              min={0}
+                              max={100}
+                              value={value}
+                              onChange={(e) => change(Number(e.target.value))}
+                            />
+                            <ScrubValue label={`Recorte ${label}`} value={value} min={0} max={max} step={0.5} decimals={1} suffix="%" onChange={change} />
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="tl-mini-btn"
+                        style={{ marginBottom: 6 }}
+                        onClick={() => editEffects(clip.id, removeCrop)}
+                      >
+                        Quitar recorte
+                      </button>
+                    </details>
+
                     <details className="tl-accordion">
                       <summary className="tl-section-title">Transiciones (Entrada / Salida)</summary>
                       <label className="tl-field">
                         <span>Entrada</span>
-                        <select
-                          className="tl-select"
-                          style={{ gridColumn: 'span 2' }}
-                          value={clip.transitionIn.type}
-                          onChange={(e) => updateClipTransition(clip.id, 'in', { type: e.target.value as VideoTransitionType })}
-                        >
-                          {TRANSITION_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>{o.label}</option>
-                          ))}
-                        </select>
+                        <TransitionSelect none label="Transición de entrada" value={clip.transitionIn.type} onChange={(type) => updateClipTransition(clip.id, 'in', { type, params: undefined })} />
                       </label>
                       {clip.transitionIn.type !== 'none' && (
-                        <label className="tl-field">
-                          <span>Dur. In</span>
-                          <input type="range" min={0.1} max={2.5} step={0.1} value={clip.transitionIn.durationSec} onChange={(e) => updateClipTransition(clip.id, 'in', { durationSec: Number(e.target.value) })} />
-                          <span className="tl-field-val">{clip.transitionIn.durationSec.toFixed(1)}s</span>
-                        </label>
+                        <TransitionDuration seconds={clip.transitionIn.durationSec} maxSeconds={Math.min(5, clip.durationSec / 2)}
+                          onChange={durationSec => updateClipTransition(clip.id, 'in', { durationSec })} />
                       )}
+                      <TransitionParams transition={clip.transitionIn} onChange={(params) => updateClipTransition(clip.id, 'in', { params })} />
                       <label className="tl-field">
                         <span>Salida</span>
-                        <select
-                          className="tl-select"
-                          style={{ gridColumn: 'span 2' }}
-                          value={clip.transitionOut.type}
-                          onChange={(e) => updateClipTransition(clip.id, 'out', { type: e.target.value as VideoTransitionType })}
-                        >
-                          {TRANSITION_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>{o.label}</option>
-                          ))}
-                        </select>
+                        <TransitionSelect none label="Transición de salida" value={clip.transitionOut.type} onChange={(type) => updateClipTransition(clip.id, 'out', { type, params: undefined })} />
                       </label>
                       {clip.transitionOut.type !== 'none' && (
-                        <label className="tl-field">
-                          <span>Dur. Out</span>
-                          <input type="range" min={0.1} max={2.5} step={0.1} value={clip.transitionOut.durationSec} onChange={(e) => updateClipTransition(clip.id, 'out', { durationSec: Number(e.target.value) })} />
-                          <span className="tl-field-val">{clip.transitionOut.durationSec.toFixed(1)}s</span>
-                        </label>
+                        <TransitionDuration seconds={clip.transitionOut.durationSec} maxSeconds={Math.min(5, clip.durationSec / 2)}
+                          onChange={durationSec => updateClipTransition(clip.id, 'out', { durationSec })} />
                       )}
+                      <TransitionParams transition={clip.transitionOut} onChange={(params) => updateClipTransition(clip.id, 'out', { params })} />
                     </details>
 
-                    <details className="tl-accordion">
-                      <summary className="tl-section-title">Efectos visuales y Pixel Art</summary>
+                    <details className="tl-accordion" open>
+                      <summary className="tl-section-title">Fusión</summary>
                       <label className="tl-field">
                         <span>Fusión</span>
                         <select className="tl-select" style={{ gridColumn: 'span 2' }} value={clip.effects.blendMode} onChange={(e) => updateClipEffects(clip.id, { blendMode: e.target.value as BlendMode })}>
-                          <option value="normal">Normal</option>
-                          <option value="screen">Screen (Trama)</option>
-                          <option value="multiply">Multiply (Multiplicar)</option>
-                          <option value="overlay">Overlay (Superponer)</option>
+                          {BLEND_MODES.map(([value, label]) => (
+                            <option key={value} value={value}>{label}</option>
+                          ))}
                         </select>
                       </label>
-                      <label className="tl-field">
-                        <span>Blur</span>
-                        <input type="range" min={0} max={24} step={0.5} value={clip.effects.blurPx} onChange={(e) => updateClipEffects(clip.id, { blurPx: Number(e.target.value) })} />
-                        <span className="tl-field-val">{clip.effects.blurPx}px</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Nitidez</span>
-                        <input type="range" min={0} max={2} step={0.1} value={clip.effects.sharpen} onChange={(e) => updateClipEffects(clip.id, { sharpen: Number(e.target.value) })} />
-                        <span className="tl-field-val">{clip.effects.sharpen.toFixed(1)}</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Viñeta</span>
-                        <input type="range" min={0} max={1} step={0.05} value={clip.effects.vignette} onChange={(e) => updateClipEffects(clip.id, { vignette: Number(e.target.value) })} />
-                        <span className="tl-field-val">{Math.round(clip.effects.vignette * 100)}%</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>RGB Shift</span>
-                        <input type="range" min={0} max={16} step={1} value={clip.effects.chromaticAberration} onChange={(e) => updateClipEffects(clip.id, { chromaticAberration: Number(e.target.value) })} />
-                        <span className="tl-field-val">{clip.effects.chromaticAberration}px</span>
-                      </label>
-
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          checked={clip.effects.pixelArt.enabled}
-                          onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, enabled: e.target.checked } })}
-                        />
-                        <strong style={{ color: 'var(--cian)' }}>Pixel Art Dialéktico</strong>
-                      </label>
-                      {clip.effects.pixelArt.enabled && (
-                        <>
-                          <label className="tl-field">
-                            <span>Ancho px</span>
-                            <input type="range" min={180} max={640} step={20} value={clip.effects.pixelArt.targetWidth} onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, targetWidth: Number(e.target.value) } })} />
-                            <span className="tl-field-val">{clip.effects.pixelArt.targetWidth}</span>
-                          </label>
-                          <label className="tl-field">
-                            <span>Niveles</span>
-                            <input type="range" min={4} max={24} step={1} value={clip.effects.pixelArt.colorLevels} onChange={(e) => updateClipEffects(clip.id, { pixelArt: { ...clip.effects.pixelArt, colorLevels: Number(e.target.value) } })} />
-                            <span className="tl-field-val">{clip.effects.pixelArt.colorLevels}</span>
-                          </label>
-                        </>
-                      )}
-
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          checked={clip.effects.chromaKey.enabled}
-                          onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, enabled: e.target.checked } })}
-                        />
-                        Chroma Key clásico (pantalla verde)
-                      </label>
-                      {clip.effects.chromaKey.enabled && (
-                        <>
-                          <label className="tl-field">
-                            <span>Color</span>
-                            <input type="color" value={clip.effects.chromaKey.color} onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, color: e.target.value } })} />
-                            <span className="tl-field-val">{clip.effects.chromaKey.color}</span>
-                          </label>
-                          <label className="tl-field">
-                            <span>Similitud</span>
-                            <input type="range" min={0.05} max={0.5} step={0.02} value={clip.effects.chromaKey.similarity} onChange={(e) => updateClipEffects(clip.id, { chromaKey: { ...clip.effects.chromaKey, similarity: Number(e.target.value) } })} />
-                            <span className="tl-field-val">{clip.effects.chromaKey.similarity.toFixed(2)}</span>
-                          </label>
-                        </>
-                      )}
                     </details>
 
-                    <details className="tl-accordion">
-                      <summary className="tl-section-title">{clip.kind === 'image' ? 'Recorte (Crop)' : 'Recorte (Crop) y Velocidad'}</summary>
-                      <label className="tl-field">
-                        <span>Arriba</span>
-                        <input type="range" min={0} max={40} value={clip.effects.crop.top} onChange={(e) => updateClipEffects(clip.id, { crop: { ...clip.effects.crop, top: Number(e.target.value) } })} />
-                        <span className="tl-field-val">{clip.effects.crop.top}%</span>
-                      </label>
-                      <label className="tl-field">
-                        <span>Abajo</span>
-                        <input type="range" min={0} max={40} value={clip.effects.crop.bottom} onChange={(e) => updateClipEffects(clip.id, { crop: { ...clip.effects.crop, bottom: Number(e.target.value) } })} />
-                        <span className="tl-field-val">{clip.effects.crop.bottom}%</span>
-                      </label>
-                      {clip.kind !== 'image' && (
+                    {clip.kind !== 'image' && (
+                      <details className="tl-accordion">
+                        <summary className="tl-section-title">Velocidad</summary>
                         <label className="tl-field">
                           <span>Velocidad</span>
                           <input type="range" min={0.25} max={4} step={0.25} value={clip.speed} onChange={(e) => updateClipSpeed(clip.id, Number(e.target.value))} />
                           <span className="tl-field-val">{clip.speed}x</span>
                         </label>
-                      )}
-                    </details>
+                        <button type="button" className="tl-mini-btn" onClick={() => runCommand('clip.speed')}>
+                          Velocidad/duración…
+                        </button>
+                      </details>
+                    )}
                   </>
                 )}
               </>
@@ -776,17 +758,101 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
           </>
         )}
 
+        {tab === 'stack' &&
+          (visualClip ? (
+            <>
+              <AppliedEffects clip={visualClip} />
+              {soundClip && <AppliedEffects clip={soundClip} title="Efectos de audio" />}
+              <details className="tl-accordion" open>
+                <summary className="tl-section-title">Ajustes rápidos</summary>
+                <label className="tl-field">
+                  <span>Blur</span>
+                  <input type="range" min={0} max={24} step={0.5} value={visualClip.effects.blurPx} onChange={(e) => updateClipEffects(visualClip.id, { blurPx: Number(e.target.value) })} />
+                  <span className="tl-field-val">{visualClip.effects.blurPx}px</span>
+                </label>
+                <label className="tl-field">
+                  <span>Nitidez</span>
+                  <input type="range" min={0} max={2} step={0.1} value={visualClip.effects.sharpen} onChange={(e) => updateClipEffects(visualClip.id, { sharpen: Number(e.target.value) })} />
+                  <span className="tl-field-val">{visualClip.effects.sharpen.toFixed(1)}</span>
+                </label>
+                <label className="tl-field">
+                  <span>Viñeta</span>
+                  <input type="range" min={0} max={1} step={0.05} value={visualClip.effects.vignette} onChange={(e) => updateClipEffects(visualClip.id, { vignette: Number(e.target.value) })} />
+                  <span className="tl-field-val">{Math.round(visualClip.effects.vignette * 100)}%</span>
+                </label>
+                <label className="tl-field">
+                  <span>RGB Shift</span>
+                  <input type="range" min={0} max={16} step={1} value={visualClip.effects.chromaticAberration} onChange={(e) => updateClipEffects(visualClip.id, { chromaticAberration: Number(e.target.value) })} />
+                  <span className="tl-field-val">{visualClip.effects.chromaticAberration}px</span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={visualClip.effects.pixelArt.enabled}
+                    onChange={(e) => updateClipEffects(visualClip.id, { pixelArt: { ...visualClip.effects.pixelArt, enabled: e.target.checked } })}
+                  />
+                  <strong style={{ color: 'var(--cian)' }}>Pixel Art Dialéktico</strong>
+                </label>
+                {visualClip.effects.pixelArt.enabled && (
+                  <>
+                    <label className="tl-field">
+                      <span>Ancho px</span>
+                      <input type="range" min={180} max={640} step={20} value={visualClip.effects.pixelArt.targetWidth} onChange={(e) => updateClipEffects(visualClip.id, { pixelArt: { ...visualClip.effects.pixelArt, targetWidth: Number(e.target.value) } })} />
+                      <span className="tl-field-val">{visualClip.effects.pixelArt.targetWidth}</span>
+                    </label>
+                    <label className="tl-field">
+                      <span>Niveles</span>
+                      <input type="range" min={4} max={24} step={1} value={visualClip.effects.pixelArt.colorLevels} onChange={(e) => updateClipEffects(visualClip.id, { pixelArt: { ...visualClip.effects.pixelArt, colorLevels: Number(e.target.value) } })} />
+                      <span className="tl-field-val">{visualClip.effects.pixelArt.colorLevels}</span>
+                    </label>
+                  </>
+                )}
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={visualClip.effects.chromaKey.enabled}
+                    onChange={(e) => updateClipEffects(visualClip.id, { chromaKey: { ...visualClip.effects.chromaKey, enabled: e.target.checked } })}
+                  />
+                  Chroma Key clásico (pantalla verde)
+                </label>
+                {visualClip.effects.chromaKey.enabled && (
+                  <>
+                    <label className="tl-field">
+                      <span>Color</span>
+                      <input type="color" value={visualClip.effects.chromaKey.color} onChange={(e) => updateClipEffects(visualClip.id, { chromaKey: { ...visualClip.effects.chromaKey, color: e.target.value } })} />
+                      <span className="tl-field-val">{visualClip.effects.chromaKey.color}</span>
+                    </label>
+                    <label className="tl-field">
+                      <span>Similitud</span>
+                      <input type="range" min={0.05} max={0.5} step={0.02} value={visualClip.effects.chromaKey.similarity} onChange={(e) => updateClipEffects(visualClip.id, { chromaKey: { ...visualClip.effects.chromaKey, similarity: Number(e.target.value) } })} />
+                      <span className="tl-field-val">{visualClip.effects.chromaKey.similarity.toFixed(2)}</span>
+                    </label>
+                  </>
+                )}
+              </details>
+            </>
+          ) : soundClip ? (
+            <AppliedEffects clip={soundClip} title="Efectos de audio" />
+          ) : (
+            <p style={{ color: 'var(--gris)' }}>Selecciona un clip para ver sus efectos.</p>
+          ))}
+
+        {tab === 'info' &&
+          (clip ? (
+            <ClipInfo clip={clip} asset={project.assets.find((a) => a.id === clip.assetId) ?? null} />
+          ) : (
+            <p style={{ color: 'var(--gris)' }}>Selecciona un clip para ver su información.</p>
+          ))}
+
         {tab === 'color' && (
           <>
             {!visualClip ? (
               <p style={{ color: 'var(--gris)' }}>Selecciona un clip de video o imagen en el timeline para graduar color y aplicar LUTs `.cube`.</p>
             ) : (
               <>
-                <AleacorHistogram
-                  exposure={visualClip.color.exposure}
-                  contrast={visualClip.color.contrast}
-                  saturation={visualClip.color.saturation}
-                />
+                <ProgramHistogram />
 
                 <div className="tl-section" style={{ marginTop: 10 }}>
                   <h3 className="tl-section-title">Lumetri · {visualClip.name}</h3>
@@ -799,6 +865,9 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                       { key: 'tint', label: 'Tinte', min: -1, max: 1, step: 0.05, val: visualClip.color.tint },
                       { key: 'highlights', label: 'Altas luces', min: -1, max: 1, step: 0.05, val: visualClip.color.highlights },
                       { key: 'shadows', label: 'Sombras', min: -1, max: 1, step: 0.05, val: visualClip.color.shadows },
+                      { key: 'whites', label: 'Blancos', min: -1, max: 1, step: 0.05, val: visualClip.color.whites ?? 0 },
+                      { key: 'blacks', label: 'Negros', min: -1, max: 1, step: 0.05, val: visualClip.color.blacks ?? 0 },
+                      { key: 'vibrance', label: 'Intensidad', min: -1, max: 1, step: 0.05, val: visualClip.color.vibrance ?? 0 },
                     ] as const
                   ).map((row) => (
                     <label key={row.key} className="tl-field">
@@ -815,6 +884,9 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                     </label>
                   ))}
                 </div>
+
+                <CurvesEditor clip={visualClip} />
+                <ColorWheels clip={visualClip} />
 
                 <div className="tl-section">
                   <h3 className="tl-section-title">LUTs 3D (.cube)</h3>
@@ -855,15 +927,27 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
             <div className="tl-section">
               <h3 className="tl-section-title">Mezclador de pistas</h3>
               {audioTracks.map((t) => (
-                <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <div key={t.id} style={{ marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ width: 28, fontFamily: 'var(--font-pixel)', color: 'var(--verde)' }}>{t.name}</span>
-                  <VuMeter db={t.muted ? -60 : 0} muted={t.muted} />
+                  <TrackMeter trackId={t.id} />
                   <button type="button" className={`tl-mini-btn ${t.muted ? 'active-mute' : ''}`} onClick={() => toggleTrackFlag(t.id, 'muted')}>
                     M
                   </button>
                   <button type="button" className={`tl-mini-btn ${t.solo ? 'active' : ''}`} onClick={() => toggleTrackFlag(t.id, 'solo')}>
                     S
                   </button>
+                </div>
+                  <label className="tl-field">
+                    <span>Volumen</span>
+                    <input type="range" min={-60} max={12} step={0.5} value={t.volumeDb ?? 0} aria-label={`Volumen de ${t.name}`} onDoubleClick={() => setTrackMix(t.id, { volumeDb: 0 })} onChange={(e) => setTrackMix(t.id, { volumeDb: Number(e.target.value) })} />
+                    <span className="tl-field-val">{(t.volumeDb ?? 0).toFixed(1)} dB</span>
+                  </label>
+                  <label className="tl-field">
+                    <span>Balance</span>
+                    <input type="range" min={-100} max={100} step={1} value={Math.round((t.pan ?? 0) * 100)} aria-label={`Balance de ${t.name}`} onDoubleClick={() => setTrackMix(t.id, { pan: 0 })} onChange={(e) => setTrackMix(t.id, { pan: Number(e.target.value) / 100 })} />
+                    <span className="tl-field-val">{panText(t.pan)}</span>
+                  </label>
                 </div>
               ))}
 
@@ -897,30 +981,35 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                     type="button"
                     className={`tl-kf-btn ${keyframeCount('volumeDb') > 0 ? 'has-kf' : ''}`}
                     title="Keyframe de volumen"
-                    onClick={() => addKeyframeNow('volumeDb', clip.audio.volumeDb)}
+                    onClick={() => addKeyframeNow('volumeDb', motion!.volumeDb)}
                   >
                     ◆
                   </button>
                   <span>Volumen</span>
-                  <input type="range" min={-36} max={12} step={0.5} value={clip.audio.volumeDb} onChange={(e) => updateClipAudio(clip.id, { volumeDb: Number(e.target.value) })} />
-                  <span className="tl-field-val">{clip.audio.volumeDb.toFixed(1)} dB</span>
+                  <input type="range" min={-36} max={12} step={0.5} value={motion!.volumeDb} onChange={(e) => setTransformAtPlayhead(clip.id, { volumeDb: Number(e.target.value) })} />
+                  <span className="tl-field-val">{motion!.volumeDb.toFixed(1)} dB</span>
                 </div>
                 <label className="tl-field">
-                  <span>Fade In</span>
+                  <span>Balance</span>
+                  <input type="range" min={-100} max={100} step={1} value={Math.round((clip.audio.pan ?? 0) * 100)} onDoubleClick={() => updateClipAudio(clip.id, { pan: 0 })} onChange={(e) => updateClipAudio(clip.id, { pan: Number(e.target.value) / 100 })} />
+                  <span className="tl-field-val">{panText(clip.audio.pan)}</span>
+                </label>
+                <label className="tl-field">
+                  <span>Fundido entrada</span>
                   <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeInSec} onChange={(e) => updateClipAudio(clip.id, { fadeInSec: Number(e.target.value) })} />
                   <span className="tl-field-val">{clip.audio.fadeInSec.toFixed(1)}s</span>
                 </label>
                 <label className="tl-field">
-                  <span>Fade Out</span>
+                  <span>Fundido salida</span>
                   <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeOutSec} onChange={(e) => updateClipAudio(clip.id, { fadeOutSec: Number(e.target.value) })} />
                   <span className="tl-field-val">{clip.audio.fadeOutSec.toFixed(1)}s</span>
                 </label>
                 <label className="tl-field">
                   <span>Curva</span>
                   <select className="tl-select" style={{ gridColumn: 'span 2' }} value={clip.audio.fadeCurve} onChange={(e) => updateClipAudio(clip.id, { fadeCurve: e.target.value as AudioFadeCurve })}>
-                    <option value="qsin">Constant Power (qsin)</option>
-                    <option value="exp">Exponential Fade (exp)</option>
-                    <option value="tri">Linear (tri)</option>
+                    <option value="qsin">Potencia constante</option>
+                    <option value="exp">Exponencial</option>
+                    <option value="tri">Lineal</option>
                   </select>
                 </label>
 
@@ -1086,7 +1175,11 @@ export function InspectorPanel({ health, forcedTab }: InspectorPanelProps) {
                       <button type="button" className="tl-mini-btn" style={{ color: 'var(--oro)', borderColor: 'transparent' }} onClick={() => setPlayheadSec(cue.startSec)}>
                         {cue.startSec.toFixed(2)}s → {cue.endSec.toFixed(2)}s
                       </button>
-                      <button type="button" className="tl-mini-btn" onClick={() => deleteSubtitleCue(cue.id)}>×</button>
+                      <span style={{ display: 'flex', gap: 4 }}>
+                        <button type="button" className="tl-mini-btn" title="Dividir en el cabezal, o a la mitad si está fuera" onClick={() => splitSubtitleCue(cue.id)}>Dividir</button>
+                        <button type="button" className="tl-mini-btn" title="Unir con el subtítulo siguiente" onClick={() => mergeSubtitleCue(cue.id)}>Unir</button>
+                        <button type="button" className="tl-mini-btn" aria-label="Eliminar subtítulo" onClick={() => deleteSubtitleCue(cue.id)}>×</button>
+                      </span>
                     </div>
                     <textarea rows={2} value={cue.text} onChange={(e) => updateSubtitleCue(cue.id, { text: e.target.value })} />
                   </div>

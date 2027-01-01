@@ -2,6 +2,108 @@
 
 Registro vivo de avances, decisiones y verificaciones de **Tlalnestudio**.
 
+## [Exportación en Windows] · 2027-01-01
+
+- **Exportación atorada en la app:** FFmpeg heredaba la entrada estándar que el motor vigila para cerrarse con la app y se bloqueaba en Windows. Todos los subprocesos del motor se abren ahora con `stdin=subprocess.DEVNULL`; `test_subprocess_stdin.py` lo comprueba.
+- **Efectos y transiciones GLSL:** se quitó `-thread_queue_size`, que las versiones de desarrollo recientes de FFmpeg ya no aceptan en una entrada.
+
+## [Paridad con Premiere, cuarta parte: catálogo completo de efectos y transiciones] · 2027-01-01
+
+- **Efectos de vídeo (`shaders/effects.glsl`):** 73 efectos nuevos con sus ajustes, máscaras y keyframes. Un solo archivo los define: el monitor lo compila en WebGL (`engine/shaders.ts`) y la exportación en OpenGL (`gl_render.py`, `gl_streams.py`), así que ambos muestran lo mismo.
+- **Transiciones de vídeo (`shaders/transitions.glsl`):** 72, con ajustes propios en Propiedades. Las transiciones anteriores siguen funcionando en los proyectos que las usan.
+- **Efectos de audio (`audio_effects.txt`, `audio_effects.py`):** 50. El worker procesa el clip y guarda el resultado en `cache/audio-fx` (máximo 6 GB); el monitor y la exportación usan ese mismo archivo.
+- **Incrustación por pista mate (`trackMatte.ts`, `gl_streams.py`):** un título, una forma o un video de otra pista recorta el clip, por alfa o por luminancia. La mate no se ve por sí misma mientras coincide en el tiempo con el clip. Se aplica con el clip ya colocado en el encuadre y después de sus demás efectos.
+- **Correcciones:** dos fallos de exportación en Windows con FFmpeg 8; video opaco con zoom animado que se exportaba quieto; máscara de objeto que se corría hacia el fondo con video con grano.
+- **Dependencias nuevas del worker:** `moderngl` y `numpy`. Hay que volver a ejecutar `uv sync`. La exportación de los efectos nuevos necesita OpenGL 3.3.
+- **Límites:** los efectos de audio no llevan keyframes y no se ponen sobre una secuencia anidada, sino dentro de ella. Los impulsos de la reverberación de convolución son propios. Reverberación envolvente entrega estéreo. Desenfoque compuesto usa la luminancia del propio clip. Animador de texto y Escritura a máquina actúan sobre la imagen del clip.
+- **No están:** Estabilizador de deformación, Encuadre automático, Alinear automáticamente, Corte de transformación, Flujo de formas, Intercalación de movimiento, Loudness Radar, Medidor de volumen, Binauralizer - Ambisonics y Panner - Ambisonics. Texto sencillo se cubre con la herramienta Texto.
+- **Pruebas:** `test_gl_effects.py`, `test_audio_effects.py`, `test_track_matte.py` y `shaders.test.ts`. 136 de 138 pruebas del worker aprobadas con FFmpeg 6.1 y 8.1 (las otras 2 piden paquetes de IA que no estaban en el equipo de prueba) y 119 de 119 del editor.
+
+## [Paridad con Premiere, tercera parte: transiciones en el corte, secuencias y carpetas] · 2026-12-31
+
+- **Transiciones en el corte (`engine/cutTransitions.ts`, `CutProperties.tsx`):** la transición es un bloque sobre el corte (`clip.cutOut`) que se estira, se alinea y se borra con Supr. Si falta material se congela el cuadro del borde (`holdStartSec`, `holdEndSec`). `Ctrl+D` y arrastrar desde Efectos la ponen en el corte cuando los clips se tocan.
+- **Pistas de gráficos (`engine/graphicTracks.ts`):** varias pistas `G`, que suben o bajan entre las de video. Los proyectos anteriores se convierten al abrirlos.
+- **Secuencias (`engine/nestedSequences.ts`):** varias por proyecto, en pestañas sobre la cronología. Anidar junta los clips elegidos. Al exportar, el motor renderiza antes cada secuencia anidada con su transparencia (`_render_nested`).
+- **Carpetas en Proyecto (`engine/bins.ts`, `ProjectItems.tsx`):** crear (`Ctrl+B`), renombrar, mover arrastrando y eliminar, con aviso si se usan en la cronología. La vista de lista es un árbol.
+- **Espacios de trabajo (`workspaceStore.ts`):** recuerdan sus cambios; se guardan, restablecen y crean propios.
+- **Límites:** el ecualizador y el compresor puestos sobre el audio de una secuencia anidada solo se aplican al exportar. Los modos de fusión sobre zonas transparentes de una secuencia anidada pueden verse distintos al exportar. Whisper, silencios, recorte con IA y máscara de objeto piden abrir la secuencia. Los exportadores XML, OTIO y EDL omiten las secuencias anidadas.
+- **Pruebas:** `cutTransitions.test.ts`, `graphicTracks.test.ts`, `bins.test.ts`, `workspaceStore.test.ts` y 5 casos nuevos en `test_preview_parity.py`.
+
+## [Paridad con Premiere, segunda parte: efectos, máscaras, color, audio y exportación] · 2026-12-31
+
+- **Texto libre y formas:** clic en el monitor para escribir, con fuente, trazo, sombra y fondo. Rectángulo, elipse y polígono se dibujan, mueven, escalan y giran (`ShapeOverlay.tsx`, `shapeOutline.ts`, `shape_outline.py`).
+- **Transformación:** escala por eje, punto de ancla y recorte con keyframes en el panel.
+- **Efectos:** pila editable (apagar, repetir, reordenar), 21 efectos nuevos más Curvas y Ruedas de color, y máscaras de elipse, rectángulo y pluma por efecto.
+- **Máscara de objeto (`object_mask.py`, `ObjectMaskTool.tsx`):** se marca un objeto y el programa lo sigue en el video. Funciona también con imágenes.
+- **Corrección:** el recorte de fondo con IA de un clip recortado quedaba desfasado en el tiempo; ahora coincide.
+- **Composición:** 13 modos de fusión y capa de ajuste (`clip.adjustment`). Los exportadores a otros editores omiten la capa de ajuste.
+- **Cronología:** línea de volumen y opacidad en el clip, Pluma (`P`), altura de pistas (`Ctrl++`, `Ctrl+-`), etiquetas de color, pista de destino (▸) y Pegar insertar (`Ctrl+Mayús+V`).
+- **Paneles:** Historial, Marcadores e Info. Propiedades tiene pestañas Vídeo, Color, Audio, Efectos, Subs, Info e IA.
+- **Color:** blancos, negros, intensidad, curvas RGB y ruedas de sombras, medios y luces.
+- **Audio:** volumen y balance por pista, balance por clip y Ganancia (`G`) con normalización de pico. El pico se estima con la forma de onda.
+- **Monitor:** zoom de 10 a 400 % en píxeles reales, Mano (o botón central) para mover la vista y resolución de reproducción.
+- **Subtítulos:** dividir y unir.
+- **Exportar:** MP4, ProRes 422 HQ, GIF, WAV y MP3. Se corrigió que el monitor de la vista Exportar apareciera sin altura.
+- **Pruebas:** `test_preview_parity.py` cubre máscaras, fusión, mezcla, formas y formatos; `subtitleOps.test.ts` y `historyLabels.test.ts`.
+
+## Efectos, subtítulos y audio: el monitor muestra y suena como el video · 2026-12-31
+
+- **Un solo orden de efectos:** `engine/effectOps.ts` y `effect_ops.py` convierten el clip en la misma lista de operaciones. El monitor la dibuja con WebGL2 (`clipRenderer.ts`) y la exportación con filtros de FFmpeg que hacen la misma cuenta. Ya coinciden temperatura, tinte, altas luces, sombras, nitidez, viñeta, aberración, LUT con intensidad y Pixel Art, y el chroma key se ve en el monitor.
+- **Pila de efectos (`clip.effectStack`):** varios efectos por clip, en orden, con keyframes en sus parámetros. Sin pila, se usan los campos de siempre. Al exportar, una animación se reparte en unos 48 pasos; Pixel Art usa los valores del inicio del clip.
+- **Transformación:** el motor acepta `scaleY`, `anchorX`, `anchorY` y keyframes de recorte.
+- **Subtítulos:** `subtitleLayout.ts` y `subtitle_layout.py` calculan el mismo cuadro, las mismas líneas y las mismas fuentes (`Rubik-600.ttf`, `Rubik-700.ttf`).
+- **Audio del monitor (`audioEngine.ts`):** se oyen el ecualizador, el compresor y las ganancias mayores a 0 dB. Reducción de ruido, normalización LUFS y audio en reversa solo se aplican al exportar.
+- **Medidores (`Scopes.tsx`):** el histograma lee la imagen del monitor y los medidores leen los picos del audio que suena.
+- **Foto del monitor:** incluye efectos, plantillas y subtítulos.
+- **FFmpeg reciente:** se corrigió que los clips de video y el blanco de los subtítulos salieran más oscuros.
+- **Pruebas:** `test_preview_parity.py` y `effectOps.test.ts`.
+
+## [Paridad con Premiere, etapas 2 a 4: efectos, secuencia y menús] · 2026-12-31
+
+- **Panel `Efectos` (`EffectsPanel.tsx`, `engine/effects/catalog.ts`):** carpetas, buscador, favoritos y arrastre al clip. Contiene solo efectos y transiciones que ya se exportan.
+- **Panel `Controles de efectos` (`EffectControlsPanel.tsx`):** cronómetro por propiedad y línea de keyframes con interpolación.
+- **Secuencia (`engine/sequence.ts`):** entrada y salida, marcadores con nombre y color, Levantar (`Ñ`), Extraer (`'`), bucle y exportar solo el rango marcado.
+- **Clips:** deshabilitar (`Mayús+E`), velocidad/duración (`Ctrl+R`), vincular o desvincular (`Ctrl+L`), pegar y eliminar atributos. Herramientas Desplazar (Slide), Lupa y Seleccionar pista hacia atrás. Las pistas se renombran y eliminan.
+- **Keyframes al recortar o dividir:** la animación se queda sobre la misma imagen. `Keyframe.timeSec` ahora acepta valores negativos en el motor. Al dividir, las transiciones quedan solo en los extremos originales.
+- **Barra de menús (`MenuBar.tsx`):** Archivo, Edición, Clip, Secuencia, Marcadores, Efectos, Gráficos, Ventana y Ayuda, con el atajo de cada comando. Solo aparecen comandos que funcionan.
+- **Propiedades:** la pestaña `FX` se llama `Vídeo`; `Recortar` queda abierto debajo de Movimiento y Velocidad tiene su propia sección.
+- **Pruebas:** `sequence.test.ts`, `catalog.test.ts` y keyframes negativos en `test_preview_parity.py`.
+
+## [Paridad con Premiere, etapa 1: manipulación directa y atajos] · 2026-12-31
+
+- **Tiradores en el Monitor de Programa (`monitorTransform.ts`, `MonitorTransformBox.tsx`):** clic o doble clic sobre un video o imagen muestra 8 tiradores. Se mueve, escala y gira con el mouse, con imán al centro y a los bordes, `Mayús` para fijar el eje y `Esc` para cancelar. Si la propiedad tiene keyframes, el cambio se escribe en el cabezal.
+- **Propiedades:** recorte por los cuatro lados, valores que se escriben o se arrastran (`ScrubValue.tsx`), `Rellenar`, `Ajustar` y `Restablecer`. Los controles muestran el valor en el cabezal.
+- **El recorte se mide sobre la imagen del clip** y no sobre las franjas vacías, igual en monitor y exportación. En clips que no llenan el encuadre, un recorte guardado antes puede verse distinto.
+- **Atajos de Premiere:** 34 acciones nuevas y configurables (`I`, `O`, `,`, `.`, `Q`, `W`, `↑`, `↓`, `+`, `-`, `¡`, `Ctrl+I/M/O`, etc.), con buscador y sin teclas repetidas. `F` hace coincidir fotograma; congelar cuadro queda sin tecla. `T` activa la herramienta y el clic en el monitor crea el título.
+- **Panel activo:** el borde indica si las teclas actúan sobre Origen, Programa o Cronología. `commandBus.ts` conecta atajos y paneles.
+- **Videos verticales de celular:** `display_size` respeta el giro guardado en el archivo; antes se exportaban deformados.
+- **Cronología:** cambiar la velocidad o usar Ripple en una pareja desfasada ya no encima clips.
+
+## Exportación igual al Monitor de Programa · 2026-12-31
+
+- **`renderer.py`:** la exportación compone cada clip en RGB con las mismas fórmulas del monitor (nuevo `animation.py`). Ahora respeta keyframes de escala, rotación, opacidad y volumen, curvas Bézier y *ease*, modos de fusión, todas las transiciones, recorte, exposición, contraste y saturación. El video dura hasta el último cierre, título o subtítulo quemado. La salida se etiqueta BT.709.
+- **`ProgramMonitor.tsx`:** el lienzo mide lo mismo que el proyecto, así que X, Y, desenfoque y plantillas `G1` ya no dependen del tamaño de la ventana. `dip-to-black` oscurece, los fundidos de audio siguen la curva elegida y Play llega hasta el cierre.
+- **Plantillas `G1`:** misma geometría en `overlayLayout.ts` y `overlays.py`. El MP4 usa las fuentes de marca y admite acentos.
+- **Al cambiar fórmulas:** `presentation.ts` y `keyframes.ts` son el espejo de `animation.py`; hay que editar ambos lados.
+- **Pruebas:** `tests/test_preview_parity.py` (lee píxeles y volumen del MP4) y `src/engine/presentation.test.ts`.
+
+## [Edición estilo Premiere en la cronología] · 2026-12-31
+
+- **Sin clips encimados (`engine/timelineOps.ts`):** mover, insertar y pegar sobrescriben lo que cubren; el recorte y Rate Stretch se detienen en el clip vecino; duplicar, congelar cuadro y bajar la velocidad empujan lo que sigue.
+- **Selección múltiple:** `Shift+clic`, recuadro y `Ctrl+A`, para mover, duplicar, dividir, desvincular y borrar en grupo.
+- **Portapapeles:** `Ctrl+C`, `Ctrl+X` y `Ctrl+V` (pega en el cabezal).
+- **Herramientas nuevas:** Ripple (`B`), Rolling (`N`) y Slip (`Y`), con atajos configurables. Ripple desplaza las pistas del clip y las de los clips vinculados que siguen; no mueve plantillas `G1` ni subtítulos.
+- **Pistas bloqueadas:** las herramientas de la cronología ya no modifican sus clips.
+- **Pruebas:** `store/timelineEditing.test.ts`, con secuencias al azar que comprueban que no haya clips encimados ni vínculos rotos.
+
+## [Protección de proyectos] · 2026-12-31
+
+- **Autoguardado de recuperación:** a los 2 s de cada cambio (10 s como máximo si se edita sin pausa) se escribe una copia aparte en `userData/recuperacion.json`, sin tocar el `.tlalne`. Al abrir se ofrece recuperarla.
+- **Avisos:** cerrar, `Nuevo` y `Abrir` preguntan si hay cambios sin guardar. Un punto junto al nombre indica cambios pendientes.
+- **Guardar / Guardar como:** `Ctrl+S` escribe en el mismo archivo y `Ctrl+Shift+S` pregunta la ubicación. Los proyectos importados de Premiere u OTIO nunca sobrescriben el original.
+- **Deshacer por gestos (`useEditGestures.ts`):** un arrastre, un deslizador o un texto cuentan como un solo paso.
+- **Motor local (`security.py`):** la app lo abre en un puerto libre con una clave nueva en cada inicio y se cierra si la app termina de golpe. Sin clave (desarrollo) solo acepta `127.0.0.1:1420` y `localhost:1420`.
+
 ## [0.6.0-dev] · 2026-12-31
 
 ### Interfaz espejo de Adobe Premiere Pro 2027 (en estilo Dialéktico Códice Pixel)

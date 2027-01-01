@@ -1,27 +1,27 @@
 import { useRef } from 'react';
-import { useEditorStore } from '../store/editorStore';
+import { projectForExport } from '../engine/sequence';
+import { useCommands } from '../services/commandBus';
+import { hasUnsavedChanges, useEditorStore } from '../store/editorStore';
+import { confirmDiscardChanges, saveProject } from '../services/projectFile';
+import { discardRecovery } from '../services/recovery';
 import { getDesktopApi } from '../services/desktopBridge';
 import { exportInteropProject, importInteropFile, type WorkerHealth } from '../services/workerClient';
+import { WorkspaceSelect } from './WorkspaceSelect';
 import { ASPECT_PRESETS, type TlalneProject } from '../types/project';
 
 export type PremiereMode = 'import' | 'edit' | 'color' | 'export';
-export type EditSubWorkspace = 'editing' | 'audio' | 'subtitles' | 'ai';
 
 interface TopBarProps {
   health: WorkerHealth | null;
   mode: PremiereMode;
-  editSubWorkspace: EditSubWorkspace;
   onSelectMode: (mode: PremiereMode) => void;
-  onSelectEditSubWorkspace: (ws: EditSubWorkspace) => void;
   onOpenShortcuts: () => void;
 }
 
 export function TopBar({
   health,
   mode,
-  editSubWorkspace,
   onSelectMode,
-  onSelectEditSubWorkspace,
   onOpenShortcuts,
 }: TopBarProps) {
   const project = useEditorStore((s) => s.project);
@@ -29,13 +29,13 @@ export function TopBar({
   const updateSettings = useEditorStore((s) => s.updateSettings);
   const newProject = useEditorStore((s) => s.newProject);
   const loadProject = useEditorStore((s) => s.loadProject);
-  const serializeProject = useEditorStore((s) => s.serializeProject);
+  const unsaved = useEditorStore(hasUnsavedChanges);
   const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activePreset =
     ASPECT_PRESETS.find((p) => p.width === project.settings.width && p.height === project.settings.height)?.id ??
-    'youtube-1080';
+    'custom';
 
   const saveText = async (content: string, filename: string, mime = 'text/plain;charset=utf-8') => {
     const desktop = getDesktopApi();
@@ -54,9 +54,10 @@ export function TopBar({
     setStatusMessage(`Archivo guardado: ${filename}`);
   };
 
-  const handleSave = () => {
-    const safe = project.name.toLowerCase().replace(/[^a-z0-9-_]+/g, '_') || 'proyecto';
-    void saveText(serializeProject(), `${safe}.tlalne`, 'application/json');
+  const handleNew = async () => {
+    if (!(await confirmDiscardChanges())) return;
+    newProject();
+    void discardRecovery();
   };
 
   const handleOpenClick = async () => {
@@ -66,13 +67,19 @@ export function TopBar({
       if (!picked) return;
       const bytes = Uint8Array.from(atob(picked.base64), (c) => c.charCodeAt(0));
       const file = new File([bytes], picked.name);
-      await handleOpenFile(file);
+      await handleOpenFile(file, picked.filePath);
       return;
     }
     fileInputRef.current?.click();
   };
 
-  const handleOpenFile = async (file: File | undefined) => {
+  useCommands({
+    'project.open': () => void handleOpenClick(),
+    'project.new': () => void handleNew(),
+    'project.interop': (format) => void handleInteropExport(format as string),
+  });
+
+  const handleOpenFile = async (file: File | undefined, filePath: string | null = null) => {
     if (!file) return;
     const lower = file.name.toLowerCase();
     try {
@@ -82,12 +89,19 @@ export function TopBar({
           return;
         }
         const imported = await importInteropFile(file);
-        loadProject(imported);
+        if (!(await confirmDiscardChanges())) return;
+        // Sin ruta: guardar nunca debe sobrescribir el archivo de Premiere / OTIO original.
+        loadProject(imported, { dirty: true });
         setStatusMessage(`Importado proyecto: ${imported.name}`);
         return;
       }
       const parsed = JSON.parse(await file.text()) as TlalneProject;
-      loadProject(parsed);
+      if (![parsed?.assets, parsed?.tracks, parsed?.clips, parsed?.subtitleCues].every(Array.isArray)) {
+        throw new Error('no es un proyecto de Tlalnestudio');
+      }
+      if (!(await confirmDiscardChanges())) return;
+      loadProject(parsed, { path: filePath });
+      void discardRecovery();
     } catch (err) {
       setStatusMessage(`Error abriendo archivo: ${(err as Error).message}`);
     }
@@ -101,7 +115,7 @@ export function TopBar({
     }
     try {
       const fmt = format as 'otio' | 'xml' | 'edl';
-      const content = await exportInteropProject(project, fmt);
+      const content = await exportInteropProject(projectForExport(project, null), fmt);
       const safe = project.name.toLowerCase().replace(/[^a-z0-9-_]+/g, '_') || 'proyecto';
       await saveText(content, `${safe}.${fmt}`);
     } catch (err) {
@@ -144,19 +158,7 @@ export function TopBar({
           ))}
         </nav>
 
-        {mode === 'edit' && (
-          <select
-            className="tl-select tl-subws-select"
-            aria-label="Espacio de trabajo de edición"
-            value={editSubWorkspace}
-            onChange={(e) => onSelectEditSubWorkspace(e.target.value as EditSubWorkspace)}
-          >
-            <option value="editing">Edición</option>
-            <option value="audio">Audio</option>
-            <option value="subtitles">Subtítulos</option>
-            <option value="ai">IA Fondo</option>
-          </select>
-        )}
+        {mode === 'edit' && <WorkspaceSelect />}
       </div>
 
       {/* Centro: Nombre del proyecto (como Premiere Pro 2027) */}
@@ -167,17 +169,26 @@ export function TopBar({
           value={project.name}
           onChange={(e) => setProjectName(e.target.value)}
         />
+        <span
+          className="tl-unsaved-dot"
+          role="status"
+          aria-label={unsaved ? 'Cambios sin guardar' : 'Proyecto guardado'}
+          title={unsaved ? 'Cambios sin guardar' : 'Sin cambios pendientes'}
+          style={{ visibility: unsaved ? 'visible' : 'hidden' }}
+        >
+          ●
+        </span>
       </div>
 
       {/* Derecha: Acciones de archivo, formato, atajos, estado GPU */}
       <div className="tl-topbar-actions">
-        <button className="dk-btn-ghost tl-top-compact-btn" type="button" onClick={() => newProject()}>
+        <button className="dk-btn-ghost tl-top-compact-btn" type="button" onClick={() => void handleNew()}>
           Nuevo
         </button>
         <button
           className="dk-btn-ghost tl-top-compact-btn"
           type="button"
-          title="Abrir .tlalne, Premiere Pro (.prproj / .xml) u OpenTimelineIO (.otio)"
+          title="Abrir .tlalne, Premiere Pro (.prproj / .xml) u OpenTimelineIO (.otio) (Ctrl+O)"
           onClick={() => void handleOpenClick()}
         >
           Abrir
@@ -192,8 +203,16 @@ export function TopBar({
             e.target.value = '';
           }}
         />
-        <button className="dk-btn-ghost tl-top-compact-btn" type="button" onClick={handleSave}>
+        <button className="dk-btn-ghost tl-top-compact-btn" type="button" title="Guardar proyecto (Ctrl+S)" onClick={() => void saveProject()}>
           Guardar
+        </button>
+        <button
+          className="dk-btn-ghost tl-top-compact-btn"
+          type="button"
+          title="Guardar en otro archivo (Ctrl+Shift+S)"
+          onClick={() => void saveProject({ saveAs: true })}
+        >
+          Guardar como
         </button>
         <select
           className="tl-select tl-top-compact-sel"
@@ -215,12 +234,14 @@ export function TopBar({
         <select
           className="tl-select tl-top-compact-sel"
           aria-label="Formato de secuencia"
+          title={`${project.settings.width} × ${project.settings.height} · ${project.settings.fps} fps`}
           value={activePreset}
           onChange={(e) => {
             const preset = ASPECT_PRESETS.find((p) => p.id === e.target.value);
             if (preset) updateSettings({ width: preset.width, height: preset.height, fps: preset.fps });
           }}
         >
+          {activePreset === 'custom' && <option value="custom">{project.settings.width} × {project.settings.height}</option>}
           {ASPECT_PRESETS.map((p) => (
             <option key={p.id} value={p.id}>
               {p.label}

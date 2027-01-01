@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .media import BASE_DIR, CACHE_DIR, find_binary, load_asset_meta
-from .models import MattingRequest
+from .models import MattingRequest, ObjectMaskRequest
+from .object_mask import MATTE_SIDE, WORK_SIDE, Region, _fit, select_object, track_object, upscale
 
 MODELS_DIR = Path(os.environ.get("TLALNE_MODELS_DIR", str(BASE_DIR / "models")))
 MATTING_DIR = CACHE_DIR / "matting"
@@ -217,7 +218,11 @@ def _load_frame_at_time(source_path: Path, time_sec: float) -> Any:
         raise RuntimeError(f"No se pudo abrir el video: {source_path}")
     try:
         if time_sec > 0:
-            cap.set(cv2.CAP_PROP_POS_MSEC, time_sec * 1000.0)
+            fps, total = cap.get(cv2.CAP_PROP_FPS), int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if fps > 0 and total > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, min(total - 1, int(time_sec * fps + 1e-3)))
+            else:
+                cap.set(cv2.CAP_PROP_POS_MSEC, time_sec * 1000.0)
         ok, frame = cap.read()
         if not ok or frame is None:
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -266,7 +271,8 @@ def preview_matting_frame(
     return encoded.tobytes(), provider
 
 
-def _transcode_h264(raw_path: Path, final_path: Path, is_gray: bool = False) -> None:
+def _transcode_h264(raw_path: Path, final_path: Path, is_gray: bool = False, lead_frames: int = 0) -> None:
+    """`lead_frames` repite el primer cuadro al inicio, para que la máscara use los tiempos del video original."""
     ffmpeg = find_binary("ffmpeg")
     if not ffmpeg:
         raw_path.replace(final_path)
@@ -276,6 +282,7 @@ def _transcode_h264(raw_path: Path, final_path: Path, is_gray: bool = False) -> 
         "-y",
         "-i",
         str(raw_path),
+        *(["-vf", f"tpad=start={lead_frames}:start_mode=clone"] if lead_frames > 0 else []),
         "-c:v",
         "libx264",
         "-preset",
@@ -288,7 +295,7 @@ def _transcode_h264(raw_path: Path, final_path: Path, is_gray: bool = False) -> 
         "+faststart",
         str(final_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False)
     if res.returncode == 0 and final_path.exists():
         raw_path.unlink(missing_ok=True)
     else:
@@ -398,7 +405,7 @@ def _run_matting_job(job: MattingJob, req: MattingRequest) -> None:
 
         job.status = "encoding"
         job.progress = 0.92
-        _transcode_h264(raw_alpha, final_alpha, is_gray=True)
+        _transcode_h264(raw_alpha, final_alpha, is_gray=True, lead_frames=start_frame)
         _transcode_h264(raw_preview, final_preview, is_gray=False)
 
         job.alpha_path = str(final_alpha)
@@ -437,7 +444,130 @@ def start_matting_job(req: MattingRequest, sync: bool = False) -> MattingJob:
     return job
 
 
+def _source_file(asset_id: str) -> tuple[Any, Path]:
+    meta = load_asset_meta(asset_id)
+    if not meta or not Path(meta.sourcePath).exists():
+        raise FileNotFoundError(f"Asset no encontrado: {asset_id}")
+    return meta, Path(meta.sourcePath)
+
+
+def _read_image(path: Path) -> Any:
+    import cv2
+    import numpy as np
+
+    # imread no abre rutas con acentos en Windows.
+    image = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise RuntimeError("No se pudo abrir la imagen.")
+    return image
+
+
+def _regions(req: ObjectMaskRequest) -> list[Region]:
+    return [Region(r.x, r.y, r.w, r.h, r.add) for r in req.regions]
+
+
+def preview_object_mask(req: ObjectMaskRequest) -> bytes:
+    """Selección en el cuadro actual: PNG blanco con la máscara en la transparencia."""
+    import cv2
+    import numpy as np
+
+    meta, source = _source_file(req.assetId)
+    image = _read_image(source) if meta.kind == "image" else _load_frame_at_time(source, req.timeSec)
+    image = _fit(image, MATTE_SIDE)
+    alpha = upscale(select_object(_fit(image, WORK_SIDE), _regions(req)), image)
+    if req.invert:
+        alpha = 1 - alpha
+    out = np.full((*alpha.shape, 4), 255, np.uint8)
+    out[..., 3] = (_refine_matte(alpha, req.featherPx, req.choke) * 255).astype(np.uint8)
+    return cv2.imencode(".png", out)[1].tobytes()
+
+
+def _run_object_job(job: MattingJob, req: ObjectMaskRequest) -> None:
+    import cv2
+    import numpy as np
+
+    raw = None
+    writer = None
+    try:
+        meta, source = _source_file(req.assetId)
+        job.provider_used = "OpenCV"
+        job.status = "processing"
+        matte_id = uuid.uuid4().hex[:12]
+        job.matte_id = matte_id
+
+        def finish(alpha: Any) -> Any:
+            if req.invert:
+                alpha = 1 - alpha
+            return (_refine_matte(alpha, req.featherPx, req.choke) * 255).astype(np.uint8)
+
+        if meta.kind == "image":
+            job.total_frames = job.frames_processed = 1
+            image = _fit(_read_image(source), MATTE_SIDE)
+            alpha = finish(upscale(select_object(_fit(image, WORK_SIDE), _regions(req)), image))
+            path = MATTING_DIR / f"{matte_id}_alpha.png"
+            path.write_bytes(cv2.imencode(".png", alpha)[1].tobytes())
+        else:
+            cap = cv2.VideoCapture(str(source))
+            fps = cap.get(cv2.CAP_PROP_FPS) or meta.fps or 30.0
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or max(1, round((meta.durationSec or 1.0) * fps))
+            cap.release()
+            first = min(total - 1, int(req.sourceInSec * fps + 1e-3))
+            # Un cuadro más al final: la exportación puede pedir el que empieza justo en la salida.
+            last = min(total, int(round((req.sourceOutSec or total / fps) * fps)) + 1)
+            count = max(1, last - first)
+            job.total_frames, job.fps = count, round(float(fps), 3)
+            raw = MATTING_DIR / f"{matte_id}_alpha_raw.mp4"
+            path = MATTING_DIR / f"{matte_id}_alpha.mp4"
+
+            def progress(fraction: float) -> None:
+                job.frames_processed = round(fraction * count)
+                job.progress = round(0.75 * fraction, 3)
+
+            seed = int(req.timeSec * fps + 1e-3)
+            for n, (image, alpha) in enumerate(track_object(source, _regions(req), first, seed, count, progress)):
+                if writer is None:
+                    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), fps, (image.shape[1], image.shape[0]))
+                    if not writer.isOpened():
+                        raise RuntimeError("No se pudo guardar el vídeo de la máscara de objeto")
+                writer.write(cv2.cvtColor(finish(alpha), cv2.COLOR_GRAY2BGR))
+                job.progress = round(0.75 + 0.17 * (n + 1) / count, 3)
+            if writer is not None:
+                writer.release()
+                writer = None
+            job.status = "encoding"
+            _transcode_h264(raw, path, is_gray=True, lead_frames=first)
+
+        job.alpha_path = str(path)
+        job.alpha_url = f"/api/matting/matte/{matte_id}/alpha"
+        job.progress = 1.0
+        job.status = "completed"
+    except Exception as exc:  # noqa: BLE001
+        job.status = "failed"
+        job.error = str(exc)
+        if writer is not None:
+            writer.release()
+        if raw is not None:
+            raw.unlink(missing_ok=True)
+    finally:
+        job.finished_at = time.time()
+
+
+def start_object_job(req: ObjectMaskRequest, sync: bool = False) -> MattingJob:
+    job = MattingJob(job_id=uuid.uuid4().hex[:12], mode="object")
+    with _JOBS_LOCK:
+        _JOBS[job.job_id] = job
+    if sync:
+        _run_object_job(job, req)
+    else:
+        threading.Thread(target=_run_object_job, args=(job, req), daemon=True).start()
+    return job
+
+
 def get_matte_file(matte_id: str, kind: Literal["alpha", "preview"]) -> Path | None:
     safe_id = "".join(c for c in matte_id if c.isalnum())
-    path = MATTING_DIR / f"{safe_id}_{kind}.mp4"
-    return path if path.exists() else None
+    # Las imágenes fijas guardan su máscara en PNG.
+    for suffix in ("mp4", "png"):
+        path = MATTING_DIR / f"{safe_id}_{kind}.{suffix}"
+        if path.exists():
+            return path
+    return None

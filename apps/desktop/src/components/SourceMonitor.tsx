@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { useCommands } from '../services/commandBus';
 import { useEditorStore } from '../store/editorStore';
 import { resolveWorkerUrl } from '../services/workerClient';
 import { formatTimecode } from '../types/project';
 
-export function SourceMonitor() {
+/** Oculto sigue montado, para conservar el fotograma y responder a sus atajos. */
+export function SourceMonitor({ hidden = false }: { hidden?: boolean }) {
   const assets = useEditorStore((s) => s.project.assets);
   const sourceAssetId = useEditorStore((s) => s.sourceAssetId);
   const sourceInSec = useEditorStore((s) => s.sourceInSec);
@@ -24,8 +26,13 @@ export function SourceMonitor() {
   const maxDur = Math.max(asset?.durationSec || 5, 0.2);
   const fps = asset?.fps ?? 30;
 
+  // Fotograma que se pidió al abrir el medio con «Hacer coincidir fotograma».
+  const pendingSeek = useRef(0);
   useEffect(() => {
-    setCurTime(0);
+    const at = pendingSeek.current;
+    pendingSeek.current = 0;
+    setCurTime(at);
+    if (videoRef.current) videoRef.current.currentTime = at;
     setPlaying(false);
   }, [sourceAssetId]);
 
@@ -48,6 +55,30 @@ export function SourceMonitor() {
   };
 
   const stepFrame = (dir: number) => seekTo(curTime + dir * (1 / fps));
+
+  const markIn = () => setSourceRange(curTime, sourceOutSec);
+  // Una salida anterior a la entrada mueve la entrada al principio, como en Premiere.
+  const markOut = () => setSourceRange(curTime > sourceInSec ? sourceInSec : 0, curTime);
+
+  useCommands({
+    'source.togglePlay': togglePlay,
+    'source.step': (frames) => seekTo(curTime + (frames as number) / fps),
+    'source.goTo': (sec) => seekTo(sec as number),
+    'source.markIn': markIn,
+    'source.markOut': markOut,
+    'source.goIn': () => seekTo(sourceInSec),
+    'source.goOut': () => seekTo(sourceOutSec),
+    'source.clearMarks': () => setSourceRange(0, maxDur),
+    'source.match': (arg) => {
+      const { assetId, atSec } = arg as { assetId: string; atSec: number };
+      if (assetId === sourceAssetId) {
+        seekTo(atSec);
+        return;
+      }
+      pendingSeek.current = atSec;
+      openInSourceMonitor(assetId);
+    },
+  });
 
   const exportSnapshot = () => {
     const el = videoRef.current;
@@ -83,7 +114,7 @@ export function SourceMonitor() {
   };
 
   return (
-    <section className="tl-source-monitor">
+    <section className="tl-source-monitor" style={hidden ? { display: 'none' } : undefined}>
       <div className="tl-panel-header">
         <span className="dk-tab dk-tab--oro" style={{ fontSize: 12 }}>
           Origen: {asset ? asset.name : '(sin clips)'}
@@ -186,13 +217,13 @@ export function SourceMonitor() {
 
         <div className="tl-source-actions">
           <div style={{ display: 'flex', gap: 3 }}>
-            <button type="button" className="tl-mini-btn" disabled={!asset} title="Marcar Entrada (In)" onClick={() => setSourceRange(curTime, sourceOutSec)}>
+            <button type="button" className="tl-mini-btn" disabled={!asset} title="Marcar entrada (I)" onClick={markIn}>
               &#123;
             </button>
-            <button type="button" className="tl-mini-btn" disabled={!asset} title="Marcar Salida (Out)" onClick={() => setSourceRange(sourceInSec, curTime)}>
+            <button type="button" className="tl-mini-btn" disabled={!asset} title="Marcar salida (O)" onClick={markOut}>
               &#125;
             </button>
-            <button type="button" className="tl-mini-btn" disabled={!asset} title="Ir a Entrada" onClick={() => seekTo(sourceInSec)}>
+            <button type="button" className="tl-mini-btn" disabled={!asset} title="Ir a la entrada (Mayús+I)" onClick={() => seekTo(sourceInSec)}>
               |&lt;
             </button>
             <button type="button" className="tl-mini-btn" disabled={!asset} title="Cuadro atrás" onClick={() => stepFrame(-1)}>
@@ -204,7 +235,7 @@ export function SourceMonitor() {
             <button type="button" className="tl-mini-btn" disabled={!asset} title="Cuadro adelante" onClick={() => stepFrame(1)}>
               &gt;
             </button>
-            <button type="button" className="tl-mini-btn" disabled={!asset} title="Ir a Salida" onClick={() => seekTo(sourceOutSec)}>
+            <button type="button" className="tl-mini-btn" disabled={!asset} title="Ir a la salida (Mayús+O)" onClick={() => seekTo(sourceOutSec)}>
               &gt;|
             </button>
           </div>

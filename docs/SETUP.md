@@ -8,7 +8,7 @@ No necesitas abrir navegador web ni consolas de PowerShell:
    ```text
    apps\desktop\release\win-unpacked\Tlalnestudio.exe
    ```
-2. Al iniciar, `Tlalnestudio.exe` levanta automáticamente el worker local de FFmpeg/IA en segundo plano (`127.0.0.1:8765`) sin mostrar consola, y lo cierra al salir de la aplicación.
+2. Al iniciar, `Tlalnestudio.exe` levanta automáticamente el worker local de FFmpeg/IA en segundo plano (`127.0.0.1`, en un puerto libre y con una clave por inicio) sin mostrar consola, y lo cierra al salir de la aplicación.
 
 ---
 

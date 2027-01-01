@@ -47,7 +47,7 @@ def detect_gpu_and_encoders() -> dict[str, Any]:
     if ffmpeg:
         try:
             ver = subprocess.run(
-                [ffmpeg, "-version"],
+                [ffmpeg, "-version"], stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -56,7 +56,7 @@ def detect_gpu_and_encoders() -> dict[str, Any]:
             if ver.stdout:
                 ffmpeg_version = ver.stdout.splitlines()[0].strip()
             enc = subprocess.run(
-                [ffmpeg, "-hide_banner", "-encoders"],
+                [ffmpeg, "-hide_banner", "-encoders"], stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -76,7 +76,7 @@ def detect_gpu_and_encoders() -> dict[str, Any]:
     if nvidia_smi:
         try:
             res = subprocess.run(
-                [nvidia_smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                [nvidia_smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=8,
@@ -131,7 +131,7 @@ def probe_file(path: Path) -> dict[str, Any]:
         "-show_streams",
         str(path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"ffprobe falló: {res.stderr.strip()}")
     return json.loads(res.stdout)
@@ -156,7 +156,7 @@ def generate_thumbnail(source_path: Path, asset_id: str, duration_sec: float) ->
         "scale=320:-2",
         str(out_path),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
     if res.returncode == 0 and out_path.exists():
         return f"/api/media/thumbnail/{asset_id}"
     return None
@@ -182,7 +182,7 @@ def generate_waveform(source_path: Path, asset_id: str, buckets: int = 240) -> s
         "s16le",
         "-",
     ]
-    res = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
     if res.returncode != 0 or not res.stdout:
         return None
 
@@ -203,6 +203,15 @@ def generate_waveform(source_path: Path, asset_id: str, buckets: int = 240) -> s
 
     out_json.write_text(json.dumps({"assetId": asset_id, "peaks": peaks}), encoding="utf-8")
     return f"/api/media/waveform/{asset_id}"
+
+
+def display_size(stream: dict) -> tuple[int, int]:
+    """Ancho y alto como se ven: los celulares graban acostado y marcan el giro en una matriz aparte."""
+    w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    turns = [d.get("rotation") for d in stream.get("side_data_list", [])]
+    turns.append(stream.get("tags", {}).get("rotate"))
+    angle = next((float(t) for t in turns if t is not None), 0.0)
+    return (h, w) if round(angle / 90) % 2 else (w, h)
 
 
 def ingest_media_file(source_path: Path, display_name: str | None = None) -> MediaAsset:
@@ -241,7 +250,8 @@ def ingest_media_file(source_path: Path, display_name: str | None = None) -> Med
     else:
         raise RuntimeError("El archivo no contiene pistas de video ni audio compatibles.")
 
-    thumb_url = generate_thumbnail(source_path, asset_id, duration_sec) if (has_video or is_image) else None
+    # Los cinco segundos de una foto son de cronología. El archivo solo tiene el cuadro cero.
+    thumb_url = generate_thumbnail(source_path, asset_id, 0 if is_image else duration_sec) if (has_video or is_image) else None
     wave_url = generate_waveform(source_path, asset_id) if has_audio else None
 
     asset = MediaAsset(
@@ -250,8 +260,8 @@ def ingest_media_file(source_path: Path, display_name: str | None = None) -> Med
         kind=kind,  # type: ignore[arg-type]
         sourcePath=str(source_path.resolve()),
         durationSec=duration_sec,
-        width=int(v_stream["width"]) if v_stream and v_stream.get("width") else None,
-        height=int(v_stream["height"]) if v_stream and v_stream.get("height") else None,
+        width=display_size(v_stream or {})[0] or None,
+        height=display_size(v_stream or {})[1] or None,
         fps=_parse_fps((v_stream or {}).get("avg_frame_rate") or (v_stream or {}).get("r_frame_rate")),
         hasVideo=has_video,
         hasAudio=has_audio,

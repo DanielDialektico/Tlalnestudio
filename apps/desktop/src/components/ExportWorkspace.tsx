@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getProjectDuration, useEditorStore } from '../store/editorStore';
+import { projectForExport, sequenceRange } from '../engine/sequence';
 import { getDesktopApi } from '../services/desktopBridge';
 import {
   exportInteropProject,
   pollExportJob,
   resolveWorkerUrl,
   startExportRender,
+  type ExportFormat,
   type ExportJobStatus,
   type WorkerHealth,
 } from '../services/workerClient';
@@ -29,6 +31,8 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
   const project = useEditorStore((s) => s.project);
   const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
   const [presetId, setPresetId] = useState('match');
+  const [format, setFormat] = useState<ExportFormat>('mp4');
+  const audioOnly = format === 'wav' || format === 'mp3';
   const [codec, setCodec] = useState<'auto' | 'h264_nvenc' | 'hevc_nvenc' | 'libx264'>('auto');
   const [crf, setCrf] = useState(20);
   const [fpsOverride, setFpsOverride] = useState(project.settings.fps);
@@ -37,7 +41,12 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
   const [job, setJob] = useState<ExportJobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const duration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues), [project.clips, project.subtitleCues]);
+  const fullDuration = useMemo(() => getProjectDuration(project.clips, project.subtitleCues, project.overlays), [project.clips, project.subtitleCues, project.overlays]);
+  // Con entrada y salida marcadas se exporta ese rango, como en Premiere; se puede cambiar a toda la secuencia.
+  const marked = sequenceRange(project, fullDuration);
+  const [wholeSequence, setWholeSequence] = useState(false);
+  const range = wholeSequence ? null : marked;
+  const duration = range ? range.outSec - range.inSec : fullDuration;
 
   useEffect(() => {
     setOutputName(project.name);
@@ -69,7 +78,7 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
     setError(null);
     setJob(null);
     try {
-      const created = await startExportRender(project, {
+      const created = await startExportRender(projectForExport(project, range), {
         outputName: outputName || project.name,
         codec,
         width: outWidth,
@@ -77,6 +86,7 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
         fps: outFps,
         crf,
         burnSubtitles,
+        format,
       });
       setJob(created);
     } catch (err) {
@@ -87,7 +97,7 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
   const handleInterop = async (fmt: 'otio' | 'xml' | 'edl') => {
     if (!health) return;
     try {
-      const content = await exportInteropProject(project, fmt);
+      const content = await exportInteropProject(projectForExport(project, null), fmt);
       const safe = (outputName || project.name).toLowerCase().replace(/[^a-z0-9-_]+/g, '_') || 'proyecto';
       const desktop = getDesktopApi();
       if (desktop) {
@@ -119,7 +129,7 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
         </div>
         <div className="tl-panel-body">
           <div className="tl-export-dest active">
-            <strong>Archivo de medios (.mp4)</strong>
+            <strong>Archivo de medios (.{format})</strong>
             <div style={{ fontSize: 11, color: 'var(--cian)' }}>FFmpeg · {health?.capabilities.nvenc ? 'NVENC RTX' : 'CPU'}</div>
           </div>
 
@@ -170,7 +180,33 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
           </label>
 
           <label className="tl-field">
+            <span>Rango</span>
+            <select
+              className="tl-select"
+              style={{ gridColumn: 'span 2' }}
+              value={range ? 'range' : 'all'}
+              onChange={(e) => setWholeSequence(e.target.value === 'all')}
+            >
+              <option value="all">Secuencia completa ({fullDuration.toFixed(1)} s)</option>
+              <option value="range" disabled={!marked}>
+                {marked ? `De entrada a salida (${(marked.outSec - marked.inSec).toFixed(1)} s)` : 'De entrada a salida (marca I y O)'}
+              </option>
+            </select>
+          </label>
+
+          <label className="tl-field">
             <span>Formato</span>
+            <select className="tl-select" style={{ gridColumn: 'span 2' }} value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
+              <option value="mp4">Vídeo MP4 (H.264 o H.265)</option>
+              <option value="mov">QuickTime ProRes 422 HQ (.mov)</option>
+              <option value="gif">GIF animado (640 px, 15 fps)</option>
+              <option value="wav">Solo audio WAV</option>
+              <option value="mp3">Solo audio MP3 (320 kbps)</option>
+            </select>
+          </label>
+
+          {format === 'mp4' && <label className="tl-field">
+            <span>Códec</span>
             <select
               className="tl-select"
               style={{ gridColumn: 'span 2' }}
@@ -182,27 +218,27 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
               <option value="hevc_nvenc">H.265 / HEVC NVENC</option>
               <option value="libx264">H.264 CPU (libx264)</option>
             </select>
-          </label>
+          </label>}
 
-          <label className="tl-field">
+          {!audioOnly && format !== 'gif' && (<label className="tl-field">
             <span>FPS</span>
             <select className="tl-select" style={{ gridColumn: 'span 2' }} value={outFps} onChange={(e) => setFpsOverride(Number(e.target.value))}>
               <option value={24}>24 fps (Cine)</option>
               <option value={30}>30 fps (Estándar)</option>
               <option value={60}>60 fps (Fluido)</option>
             </select>
-          </label>
+          </label>)}
 
-          <label className="tl-field">
+          {format === 'mp4' && (<label className="tl-field">
             <span>Calidad</span>
             <input type="range" min={14} max={32} value={crf} onChange={(e) => setCrf(Number(e.target.value))} />
             <span className="tl-field-val">CQ {crf}</span>
-          </label>
+          </label>)}
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: 12 }}>
+          {!audioOnly && (<label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: 12 }}>
             <input type="checkbox" checked={burnSubtitles} onChange={(e) => setBurnSubtitles(e.target.checked)} />
             Quemar subtítulos (.ass · {project.subtitleCues.length})
-          </label>
+          </label>)}
 
           <div style={{ marginTop: 12, fontSize: 11, color: 'var(--gris)' }}>
             Audio Master: {project.audioMaster?.normalizeLufs ? `EBU R128 (${project.audioMaster.targetLufs} LUFS)` : 'Directo'} · Overlays Códice Pixel: {project.overlays?.length ?? 0}
@@ -226,12 +262,12 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
                 <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
                   {desktop && job.outputPath && (
                     <button type="button" className="dk-btn-primary" onClick={() => void desktop.revealPath(job.outputPath!)}>
-                      Abrir carpeta del MP4
+                      Abrir carpeta del archivo
                     </button>
                   )}
                   {downloadHref && (
                     <a href={downloadHref} download className="dk-btn-ghost" style={{ textDecoration: 'none' }}>
-                      Guardar copia MP4
+                      Guardar copia
                     </a>
                   )}
                 </div>
@@ -255,8 +291,8 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
           </div>
           <div>
             <div className="tl-section-title" style={{ marginBottom: 4 }}>SALIDA</div>
-            <div>Vídeo: {outWidth}×{outHeight} · {outFps} fps · {codec.toUpperCase()}</div>
-            <div>Audio: AAC 192 kbps · Tamaño estimado: <strong>~{estMb.toFixed(1)} MB</strong></div>
+            <div>{audioOnly ? 'Solo audio' : format === 'gif' ? 'Vídeo sin audio, hasta 640 px y 15 fps' : `Vídeo: ${outWidth}×${outHeight} · ${outFps} fps`} · {format === 'mp4' ? codec.toUpperCase() : format.toUpperCase()}</div>
+            {format === 'mp4' && <div>Audio: AAC 192 kbps · Tamaño estimado: <strong>~{estMb.toFixed(1)} MB</strong></div>}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'flex-end' }}>
             <button type="button" className="dk-btn-ghost" onClick={onBackToEdit}>
@@ -268,7 +304,7 @@ export function ExportWorkspace({ health, onBackToEdit }: ExportWorkspaceProps) 
               disabled={!health || project.clips.length === 0 || job?.status === 'running'}
               onClick={() => void handleExport()}
             >
-              {job?.status === 'running' ? 'Exportando...' : 'Exportar MP4'}
+              {job?.status === 'running' ? 'Exportando...' : `Exportar ${format.toUpperCase()}`}
             </button>
           </div>
         </div>

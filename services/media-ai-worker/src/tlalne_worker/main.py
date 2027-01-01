@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from . import __version__
+from .audio_effects import active_audio, loudness, processed, processed_file
 from .interop import export_edl, export_fcp7_xml, export_otio, import_fcp7_xml, import_otio, import_prproj
 from .luts import get_lut_path, list_luts, save_custom_lut
 from .matting import (
@@ -20,7 +21,9 @@ from .matting import (
     get_matting_job,
     is_rvm_model_cached,
     preview_matting_frame,
+    preview_object_mask,
     start_matting_job,
+    start_object_job,
 )
 from .media import (
     MEDIA_DIR,
@@ -31,17 +34,21 @@ from .media import (
     load_asset_meta,
 )
 from .models import (
+    AudioEffectsRequest,
     ExportRequest,
     ImportPathRequest,
     InteropExportRequest,
     InteropImportRequest,
     MattingPreviewFrameRequest,
     MattingRequest,
+    ObjectMaskRequest,
     SilenceDetectRequest,
     SubtitleExportRequest,
     SubtitleRequest,
 )
 from .renderer import get_job, start_export_job
+from .stabilize import camera_path
+from .security import LocalAccessMiddleware, allowed_origins, exit_with_parent
 from .subtitles import (
     detect_silences,
     generate_ass,
@@ -57,13 +64,17 @@ app = FastAPI(
     description="Worker local para FFmpeg NVENC, thumbnails, waveforms, Whisper (Fase 4) y eliminación de fondo ONNX (Fase 5).",
 )
 
+exit_with_parent()
+
+# El último en añadirse se ejecuta primero: el control de acceso va antes que CORS.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(LocalAccessMiddleware)
 
 
 def _module_available(name: str) -> bool:
@@ -187,6 +198,40 @@ def stream_media(asset_id: str, request: Request):
     return _serve_video_with_range(path, request)
 
 
+def _processed_clip(req: AudioEffectsRequest) -> Path:
+    meta = load_asset_meta(req.assetId)
+    path = Path(meta.sourcePath if meta and Path(meta.sourcePath).exists() else req.sourcePath)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Archivo fuente no encontrado en disco")
+    try:
+        return processed(path, req.startSec, max(req.startSec + 0.05, req.endSec), active_audio(req.effects))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/audio/loudness")
+def measure_clip(req: AudioEffectsRequest):
+    try:
+        return loudness(_processed_clip(req))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/audio/process")
+def process_audio(req: AudioEffectsRequest):
+    """Procesa el audio de un clip con sus efectos. El monitor reproduce el resultado."""
+    file = _processed_clip(req)
+    return {"url": f"/api/audio/file/{file.stem}"}
+
+
+@app.get("/api/audio/file/{key}")
+def stream_processed_audio(key: str, request: Request):
+    path = processed_file(key)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Audio procesado no encontrado")
+    return _serve_video_with_range(path, request)
+
+
 @app.post("/api/export/render")
 def render_export(req: ExportRequest, sync: bool = False):
     job = start_export_job(req, sync=sync)
@@ -225,7 +270,8 @@ def download_export(job_id: str):
     path = Path(job.output_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Archivo exportado no encontrado")
-    return FileResponse(path, media_type="video/mp4", filename=path.name)
+    kinds = {".mov": "video/quicktime", ".gif": "image/gif", ".wav": "audio/wav", ".mp3": "audio/mpeg"}
+    return FileResponse(path, media_type=kinds.get(path.suffix, "video/mp4"), filename=path.name)
 
 
 # --- FASE 4: Subtítulos automáticos (faster-whisper) y detección de silencios ---
@@ -353,6 +399,45 @@ def remove_background(req: MattingRequest, sync: bool = False):
     return _serialize_matting_job(job)
 
 
+def _require_opencv() -> None:
+    if not _module_available("cv2"):
+        raise HTTPException(status_code=501, detail="Esta herramienta necesita OpenCV. Ejecuta uv sync --extra ai-matting")
+
+
+@app.get("/api/media/stabilize/{asset_id}")
+def stabilize_video(asset_id: str, start: float, end: float):
+    import math
+    import re
+
+    _require_opencv()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", asset_id) or not (0 <= start < end and math.isfinite(end)):
+        raise HTTPException(status_code=422, detail="Tramo de análisis no válido")
+    asset = load_asset_meta(asset_id)
+    if not asset or asset.kind != "video":
+        raise HTTPException(status_code=404, detail="Elige un archivo de vídeo importado")
+    try:
+        return camera_path(Path(asset.sourcePath), start, min(end, asset.durationSec))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/matting/object/preview")
+def preview_object_endpoint(req: ObjectMaskRequest):
+    _require_opencv()
+    try:
+        return Response(content=preview_object_mask(req), media_type="image/png")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/matting/object")
+def track_object_endpoint(req: ObjectMaskRequest, sync: bool = False):
+    _require_opencv()
+    return _serialize_matting_job(start_object_job(req, sync=sync))
+
+
 @app.get("/api/matting/jobs/{job_id}")
 def matting_job_status(job_id: str):
     job = get_matting_job(job_id)
@@ -366,6 +451,8 @@ def stream_matte_file(matte_id: str, kind: Literal["alpha", "preview"], request:
     path = get_matte_file(matte_id, kind)
     if not path:
         raise HTTPException(status_code=404, detail="Máscara alfa o preview no encontrado")
+    if path.suffix == ".png":
+        return FileResponse(path, media_type="image/png")
     return _serve_video_with_range(path, request)
 
 

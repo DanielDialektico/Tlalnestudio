@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useEditorStore } from '../store/editorStore';
 import { getDesktopApi } from '../services/desktopBridge';
+import { useCommands } from '../services/commandBus';
 import { importMediaPathToWorker, resolveWorkerUrl, uploadMediaToWorker, type WorkerHealth } from '../services/workerClient';
 import { ASPECT_PRESETS } from '../types/project';
 import { readLocalFallbackAsset } from './MediaBin';
@@ -63,6 +64,8 @@ export function ImportWorkspace({ health, onProceedToEdit }: ImportWorkspaceProp
       setImporting(false);
     }
   };
+
+  useCommands({ 'media.import': () => void handleNativeImport() });
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
